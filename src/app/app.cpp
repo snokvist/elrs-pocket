@@ -378,11 +378,22 @@ void App::draw(Canvas &c) {
     c.text_scaled(190, 18, s == "waiting" ? "WAIT" : armed ? "ARMED" : "SAFE", s == "waiting" ? kWarn : armed ? kErr : kOk, 2);
     int y = 52;
     const auto row = [&](const char *name, const std::string &v, Px col = kText) { c.text(190, y, name, kDim), c.text(232, y, v, col), y += 13; };
-    row("from", _set.source == "keys" ? "keys" : _set.source == "usb" ? "USB" : "UART");
+    // What the model says takes the first two rows, for a minute; it comes every few seconds, and after 20 s it is no news any more
+    const auto &f = _radio.flight;
+    const auto age = [&](double at) { return _radio.now - at; };
+    const auto fresh = [&](double at) { return age(at) < 20 ? kText : kDim; };
+    if (s == "sending" && age(f.battery_at) < 60)
+      std::snprintf(b, sizeof b, "%.1fV %dmAh", f.volts, f.mah), row("batt", b, fresh(f.battery_at));
+    else
+      row("from", _set.source == "keys" ? "keys" : _set.source == "usb" ? "USB" : "UART");
     if (s == "waiting") {
       draw_wrapped(c, 190, y, 126, _radio.sticks ? "Switch AUX1 off (disarm) to begin" : "for sticks to come in", kWarn, 112);
     } else {
-      row("chip", std::to_string(_radio.tx.temp) + " C, " + std::to_string(_radio.tx.seconds) + " s", _radio.tx.temp >= 75 ? kErr : kText);
+      const bool gps = age(f.gps_at) < 60, mode = age(f.mode_at) < 60;
+      if ((gps || mode) && _radio.tx.temp < 70)
+        row("model", (mode ? f.mode.substr(0, gps ? 7 : 14) : "") + (gps ? (mode ? " " : "") + std::to_string(f.satellites) + " sat" : ""), fresh(std::max(f.gps_at, f.mode_at)));
+      else
+        row("chip", std::to_string(_radio.tx.temp) + " C, " + std::to_string(_radio.tx.seconds) + " s", _radio.tx.temp >= 75 ? kErr : kText);
       if (_radio.tx.silent)
         row("", "NO STICKS", kErr);
       else

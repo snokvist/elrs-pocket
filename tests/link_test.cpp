@@ -323,6 +323,51 @@ static void test_wide() { // "wide" switches: which one it is, the packet counte
   }
 }
 
+static void test_pieces() { // what the flight controller says, out of the receiver's answers
+  const auto good = [](crsf::Frame f) { f.push_back(0); for (int c = 0; c < 256; c++) { f.back() = static_cast<uint8_t>(c); if (crsf::Frame g = f; crsf::for_radio(g)) return f; } return crsf::Frame{}; };
+  const crsf::Frame a = good({0xC8, 10, 0x08, 0, 168, 0, 21, 0, 1, 44, 88}), ea = [&] { auto f = a; f[0] = 0xEA; return f; }();
+  CHECK(a.size() == 12);
+  for (const bool full : {false, true}) {
+    const size_t room = full ? 10 : 5;
+    const auto answer = [&](int number, size_t from, bool link = false) {
+      std::array<uint8_t, 13> b{};
+      b[0] = static_cast<uint8_t>(3 | (full ? number << 3 | link << 2 : 0)), b[1] = full ? 0 : static_cast<uint8_t>((link ? 1 : 2) | number << 2);
+      const size_t at = full ? (link ? 5 : 1) : 2;
+      for (size_t i = 0; i < (full && link ? 6 : room) && from + i < a.size(); i++)
+        b[at + i] = a[from + i];
+      return b;
+    };
+    Pieces p(full);
+    crsf::Frame f;
+    const auto take = [&](const std::array<uint8_t, 13> &b) { return p.take(b.data(), f); };
+    CHECK(!take(answer(0, 0)) && !p.turned());                      // nothing has begun: it has nothing to say
+    CHECK(!take(answer(2, 5)) && !p.turned());                      // not the first
+    CHECK(!take(answer(1, 0)) && p.turned());
+    const int most = full ? 31 : 63;
+    p = Pieces(full);
+    CHECK(!take(answer(1, 0)) && p.turned() && !take(answer(most, 0)) && !p.turned()); // both begin anew
+    if (full) {
+      CHECK(!take(answer(1, 0)) && p.turned() && take(answer(0, 10)) && !p.turned() && f == ea);
+      CHECK(!take(answer(0, 10)) && !p.turned());                   // the last one once more: it has been here
+      CHECK(!take(answer(1, 0, true)) && take(answer(0, 6, true)) && f == ea); // beside how it hears us
+    } else {
+      CHECK(!take(answer(1, 0)) && !take(answer(2, 5)) && !p.turned() && !take(answer(2, 5)) && !p.turned() && take(answer(0, 10)) && p.turned() && f == ea);
+      CHECK(!take(answer(0, 10)) && p.turned());
+      CHECK(!take(answer(1, 0, true)) && p.turned());               // only how it hears us
+      CHECK(!take(answer(1, 0)) && !take(answer(3, 10)) && !take(answer(0, 10))); // one is missing: no frame
+    }
+  }
+  crsf::Flight is;
+  CHECK(crsf::about(ea, is) == crsf::About::Battery && is.volts == 16.8 && is.amps == 2.1 && is.mah == 300 && is.percent == 88);
+  CHECK(crsf::about({0xEA, 3, 0x21, 0, 0}, is) == crsf::About::Mode && is.mode.empty());
+  CHECK(crsf::about({0xEA, 6, 0x21, 'A', ' ', '\n', 'B', 0}, is) == crsf::About::Mode && is.mode == "A__B"); // (it goes out as a line)
+  CHECK(crsf::about({0xEA, 4, 0x08, 0, 168, 0}, is) == crsf::About::Other && crsf::about({0xEA, 2, 0x02, 0}, is) == crsf::About::Other); // too short
+  for (const crsf::Frame &bad : {crsf::Frame{}, {0xC8}, {0xC8, 1, 8, 0}, {0xC8, 200, 8, 0}, {0xC8, 10, 8, 0, 168}, {0xC8, 3, 8, 1, 2}}) {
+    crsf::Frame g = bad;
+    CHECK(!crsf::for_radio(g));
+  }
+}
+
 static void test_ports() {
   int far = -1, near = -1;
   char name[128];
@@ -687,6 +732,11 @@ static void test_heard() {
   CHECK(heard("back none", 0.1).empty() && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemco.wav " && heard("back none", 0.2) == "telemko.wav " && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemok.wav ");
   heard("state off", 0.2), key(KEY_ENTER), heard("state waiting", 0.05), heard("state starting", 0.05); // (another run: it has to answer first)
   CHECK(heard("state sending", 0.5) == "--raw ");
+  for (const char *l : {"battery 16.4 12.3 1250 62", "gps 12 42 100", "flies ANGLE", "battery what"})
+    heard(l, 0.02);
+  a->draw(c);
+  if (const char *png = std::getenv("SHOT")) // (to look at)
+    CHECK(c.save_png(png));
   // What changes while it sends is written when it is off the air, also when the app ends then
   script(d + "/pw-play", "echo \"${1##*/}\" >> " + d + "/heard\ntrap 'echo cut >> " + d + "/heard; exit' TERM\nsleep 1 &\nwait\n");
   CHECK(heard(high, 0.2) == "armed.wav ");
@@ -704,7 +754,7 @@ static void test_heard() {
 
 int main() {
   std::signal(SIGPIPE, SIG_IGN); // (as the app has it)
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_ports(), test_keys(), test_ear(), test_app(), test_heard();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_pieces(), test_ports(), test_keys(), test_ear(), test_app(), test_heard();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

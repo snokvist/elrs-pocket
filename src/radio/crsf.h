@@ -36,6 +36,18 @@ Frame link_frame(const Both &l);
 // came early_s before its time (negative: late)
 Frame timing_frame(double period_s, double early_s);
 
+// A frame as it came over the air, from the receiver's flight controller: with what may follow it cut off, and addressed to the radio. False: it is none, or damaged
+bool for_radio(Frame &f);
+// What the page shows of these
+struct Flight {
+  double volts = 0, amps = 0;
+  int mah = 0, percent = 0;                // used; left
+  int satellites = 0, kmh = 0, metres = 0; // the height
+  std::string mode;                        // as the flight controller says it
+};
+enum class About { Battery, Gps, Mode, Other };
+About about(const Frame &f, Flight &out); // which of out's it has changed
+
 // Bytes as they come, to the channels in them. Bad checksums and other frames are skipped.
 class Parser {
 public:

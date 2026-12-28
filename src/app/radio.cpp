@@ -64,7 +64,7 @@ void RadioClient::take(const std::string &l) {
     if (state != was && (state == "off" || state == "searching" || state == "waiting" || state == "starting"))
       sticks = false;
     if (state != "sending")
-      back = {};
+      back = {}, flight = {};
   } else if (l.rfind("error ", 0) == 0) {
     error = l.substr(6);
   } else if (l.rfind("wifi ", 0) == 0) { // (the script's last line: what went wrong before it stays)
@@ -78,6 +78,14 @@ void RadioClient::take(const std::string &l) {
     std::sscanf(s, "tx %d %d %d", &tx.seconds, &tx.silent, &tx.temp);
   } else if (l.rfind("back ", 0) == 0) {
     back.there = std::sscanf(s, "back %d %d %d %d %d", &back.quality, &back.dbm, &back.snr, &back.down_quality, &back.down_dbm) == 5;
+  } else if (l.rfind("battery ", 0) == 0) {
+    if (std::sscanf(s, "battery %lf %lf %d %d", &flight.volts, &flight.amps, &flight.mah, &flight.percent) == 4)
+      flight.battery_at = now_s();
+  } else if (l.rfind("gps ", 0) == 0) {
+    if (std::sscanf(s, "gps %d %d %d", &flight.satellites, &flight.kmh, &flight.metres) == 3)
+      flight.gps_at = now_s();
+  } else if (l.rfind("flies ", 0) == 0) {
+    flight.mode = l.substr(6), flight.mode_at = now_s();
   } else if (l.rfind("ports ", 0) == 0) {
     char a[16] = "", b[16] = "";
     int x = 0, y = 0;
@@ -89,6 +97,7 @@ void RadioClient::take(const std::string &l) {
 }
 
 void RadioClient::update() {
+  now = now_s();
   if (_out < 0)
     return;
   char b[2048];

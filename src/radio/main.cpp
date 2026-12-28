@@ -15,6 +15,7 @@
 //               "tx SECONDS EMPTY TEMP"   twice a second; "done SLOTS SENT EMPTY LATE TEMP_MOST NEWEST" after each time on the air
 //               "back QUALITY DBM SNR DOWN_QUALITY DOWN_DBM GAIN READ OF" 4 a second while the receiver's answers come in (the first three are
 //               what it says about us), "back none" when they do not; nothing when none are asked for
+//               "battery VOLTS AMPS MAH PERCENT", "gps SATELLITES KMH METRES", "flies MODE" when the receiver's flight controller has said it
 //               "ports ..." (ports.h), "error TEXT" (the mode is off then)
 // The channels also go out of both serial ports as CRSF: at once, and only as long as packets come in.
 // Everything between a serial port and the air runs before all other programs, and waits for nothing but the packet's own time.
@@ -137,9 +138,19 @@ public:
     return to(_last > -14 ? step - 4 : step + 4);
   }
 
+  // What was heard was as strong as it can get. Twice in a row it is no stray burst of somebody's Wi-Fi: down at once. (An answer comes only
+  // four times a second at 500 Hz: ten of them missed is a long time)
+  bool over(bool is) {
+    _over = is ? _over + 1 : 0;
+    if (_over < 2)
+      return false;
+    _over = _n = _missed = 0, _sum = 0, _since = -1;
+    return to(step - 4);
+  }
+
 private:
   double _since = -1;
-  int _n = 0, _missed = 0;
+  int _n = 0, _missed = 0, _over = 0;
   float _sum = 0, _last = -20;
   bool to(int s) {
     s = std::max(2, std::min(s, kMost));
@@ -278,7 +289,7 @@ public:
     int gain = 14;
     unsigned read = 0, of = 0;
   };
-  Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m, int ratio) : _lost(std::max(0.512, 5 * ratio * 1e-6 * m.slot_us) + 0.02), _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
+  Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m, int ratio, Pieces &pieces) : _lost(std::max(0.512, 5 * ratio * 1e-6 * m.slot_us) + 0.02), _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _pieces(pieces), _turned(pieces.turned()), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
   ~Answers() {
     {
       std::lock_guard<std::mutex> l(_mx);
@@ -291,6 +302,17 @@ public:
     _now.there = _told && now_s() - _at < _lost;
     return _now;
   }
+  bool turned() const { return _turned; } // for Packer::confirm(): at once, the receiver waits for it
+  // The next frame from the receiver's flight controller, if there is one. Never waits
+  bool next(crsf::Frame &f) {
+    if (!_some)
+      return false;
+    std::unique_lock<std::mutex> l(_mx, std::try_to_lock);
+    if (!l || _frames.empty())
+      return false;
+    f = std::move(_frames.front()), _frames.pop_front(), _some = !_frames.empty();
+    return true;
+  }
   static int listen_us(const Mode &m) { return static_cast<int>(1e6 * m.burst_s()) + 400; }
 
 private:
@@ -299,10 +321,12 @@ private:
   const size_t _bytes;
   const Mode &_m;
   const uint16_t _seed, _seed16;
-  std::atomic<bool> _stop{false};
+  Pieces &_pieces; // work()'s
+  std::atomic<bool> _turned, _stop{false}, _some{false}; // _some: _frames has some
   std::mutex _mx;
   std::condition_variable _cv;
   std::deque<std::vector<int8_t>> _q;
+  std::deque<crsf::Frame> _frames;
   Now _now;
   double _at = -1e9; // of the last answer
   bool _told = false; // it has said how well it hears us, since it came (or came back). Every second answer can be about something else
@@ -329,10 +353,11 @@ private:
       std::fprintf(stderr, "answers: %s\n", e.what());
     }
   }
-  bool read(Demod &demod, std::vector<std::complex<float>> &x, const std::vector<int8_t> &b, float &dbfs, crsf::Both &link, bool &says) {
+  bool read(Demod &demod, std::vector<std::complex<float>> &x, const std::vector<int8_t> &b, float &dbfs, crsf::Both &link, bool &says, crsf::Frame &frame, bool &over) {
     const size_t n = _bytes / 2;
     for (size_t i = 0; i < n; i++)
       x[i] = {static_cast<float>(b[2 * i]) / 128, static_cast<float>(b[2 * i + 1]) / 128};
+    over = std::count_if(x.begin(), x.begin() + static_cast<long>(n), [](std::complex<float> v) { return std::norm(v) > 0.32f; }) > static_cast<long>(n / 4); // (-5 dB: the chip squeezes what is stronger)
     Demod::Info info;
     std::vector<int> syms;
     uint8_t y[kFullBytes] = {0};
@@ -348,6 +373,9 @@ private:
       sum += std::norm(x[i]);
     dbfs = 10 * std::log10(sum / static_cast<float>(std::max<size_t>(1, to - from)) + 1e-12f);
     says = link_of(y, full, link);
+    if (!_pieces.take(y, frame))
+      frame.clear();
+    _turned = _pieces.turned();
     return (y[0] & 3) == kTelemetry;
   }
   void work() {
@@ -367,11 +395,14 @@ private:
         b = std::move(_q.front()), _q.pop_front();
       }
       crsf::Both link;
+      crsf::Frame frame;
       Follower::Slot s;
-      bool says = false;
-      s.ok = read(demod, x, b, s.dbfs, link, says);
+      bool says = false, over = false;
+      s.ok = read(demod, x, b, s.dbfs, link, says, frame, over);
       const double t = now_s();
       std::lock_guard<std::mutex> l(_mx);
+      if (!frame.empty() && _frames.size() < 16)
+        _frames.push_back(std::move(frame)), _some = true;
       last.push_back(s.ok);
       if (last.size() > 25)
         last.pop_front();
@@ -381,7 +412,7 @@ private:
       if (says)
         link.down_dbm = _now.link.down_dbm, _now.link = link, _told = true;
       _now.link.down_quality = static_cast<int>(100 * std::count(last.begin(), last.end(), true) / static_cast<long>(last.size()));
-      if (t - _at < _lost ? gain.slot(s) : gain.searching(t))
+      if (gain.over(over) || (t - _at < _lost ? gain.slot(s) : gain.searching(t)))
         _now.gain = gain.step;
     }
   }
@@ -412,6 +443,12 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
       cfg.listen_mhz.push_back(f + 2); // (a channel's centre is 0.4 above, as in receive())
     cfg.listen_us = Answers::listen_us(pack.mode());
   }
+  // The receiver goes on where it was when it is sent to again: with the bit begun anew it could wait for the other one, for 10 s at 500 Hz. (It does begin
+  // anew when the packets' size changes)
+  static std::unique_ptr<Pieces> pieces;
+  static std::string whose;
+  if (const std::string now = (is_full(rate) ? "13 " : "8 ") + phrase; now != whose || !pieces)
+    pieces = std::make_unique<Pieces>(is_full(rate)), whose = now;
   cfg.los_mhz = pack.los(), cfg.dry = g_dry, cfg.go_on = [turn] { return on(Doing::Tx, turn); };
   Packer::tones(cfg.tones, cfg.picks);
   const double slot = pack.mode().slot_us * 1e-6;
@@ -471,7 +508,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
       tx.change(pack.head(), pack.mode().slot_us), st = tx.status(), std::puts("state sending");
     std::unique_ptr<Answers> answers;
     if (all && ratio)
-      answers = std::make_unique<Answers>(tx, uid_of_phrase(phrase), pack.mode(), ratio);
+      answers = std::make_unique<Answers>(tx, uid_of_phrase(phrase), pack.mode(), ratio, *pieces);
     int gain = cfg.gain;
     // A receiver that has just been told to come here needs a moment for it, and is not to miss the first packets: they are on the channel it waits on
     const unsigned first = st.slot + 1 + static_cast<unsigned>(std::ceil(0.05 / slot));
@@ -521,6 +558,9 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         // All that is in store is made anew: should that be all there is in time, it is one packet old and no more
         const unsigned from = k + stored;
         store.clear();
+        // (Not in newest() before: held up right after that, the next packet would have the bit as it was, and turned back it confirms a piece that has not come)
+        if (answers)
+          pack.confirm(answers->turned());
         for (unsigned n = from; n <= k + kAhead && (!last || n < last); n++)
           if (pack.answer(n))
             store.push_back(tx.listen(pack.place(n)));
@@ -547,6 +587,17 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         if (a.there && port >= 0) // (to the radio only: a flight controller at the other port knows the levels without their sign)
           ports.send_to(static_cast<Ports::Which>(port), crsf::link_frame(link));
         a.there ? std::printf("back %d %d %d %d %d %d %u %u\n", link.quality, link.antenna && link.dbm2 ? link.dbm2 : link.dbm1, link.snr, link.down_quality, link.down_dbm, a.gain, a.read, a.of) : std::puts("back none");
+      }
+      if (crsf::Frame f; answers && answers->next(f)) {
+        if (port >= 0)
+          ports.send_to(static_cast<Ports::Which>(port), f);
+        crsf::Flight is;
+        switch (crsf::about(f, is)) {
+        case crsf::About::Battery: std::printf("battery %.1f %.1f %d %d\n", is.volts, is.amps, is.mah, is.percent); break;
+        case crsf::About::Gps: std::printf("gps %d %d %d\n", is.satellites, is.kmh, is.metres); break;
+        case crsf::About::Mode: std::printf("flies %s\n", is.mode.c_str()); break;
+        case crsf::About::Other: break;
+        }
       }
       if (tick - told > 0.5)
         told = tick;

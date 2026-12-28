@@ -260,6 +260,10 @@ RATIO = {50: 16, 100: 32, 150: 32, 250: 64, 333: 128, 500: 128}
 
 
 def frames(b, kind):
+    return [f for f in split(b) if f[2] == kind]
+
+
+def split(b):
     out = []
     while len(b) > 4: # (what the terminal gave back before the program had it comes first)
         f = b[:b[1] + 2]
@@ -267,8 +271,7 @@ def frames(b, kind):
             b = b[1:]
             continue
         b = b[len(f):]
-        if f[2] == kind:
-            out.append(f)
+        out.append(f)
     return out
 
 
@@ -322,6 +325,60 @@ def answers_missing(rate, yes, no):
     r.check(len(set(back)) >= 4, f"too little was tried: {back}")
     r.check((len(lost) >= 2) if no > 4 else not lost, f"lost {len(lost)} times: {back}")
     r.check(all(back[i] != back[i - j] for i in range(1, len(back)) if back[i] != "none" == back[i - 1] for j in range(i) if back[i - j] != "none" and j), f"old news after a loss: {back}")
+    r.end()
+
+
+def crsf(kind, load):
+    return bytes([0xC8, len(load) + 2, kind]) + load + bytes([crc(bytes([kind]) + load)])
+
+
+FLIGHT = [crsf(0x08, bytes([0, 164, 0, 123, 0, 4, 226, 62])), crsf(0x21, b"ANGLE\0"), crsf(0x02, bytes(8) + bytes([1, 164, 0, 0, 4, 76, 12])), crsf(0x21, b"OK\0"),
+          crsf(0x7A, bytes(range(58))), crsf(0x09, b"\1\2"), crsf(0x08, bytes([0, 158, 0, 99, 1, 0, 0, 7])), crsf(0x21, b"!DIS*\0")]
+
+
+def flight(rate, ratio, yes, no):
+    # what the flight controller says comes to the radio whole, once, and in its order, whatever answers are lost; and to nobody else
+    r = Radio(f"flight data at {rate} Hz, {no} of {yes + no} answers missing", ANSWER="93 -61 7 0 99 one", ANSWER_TURNS=f"{yes} {no}", ELRS_RATIO=str(ratio), FLIGHT=",".join(f.hex() for f in FLIGHT))
+    r.say(f"rate {rate}", "mode tx")
+    r.feed(SAFE, 9)
+    r.say("mode off")
+    r.feed(SAFE, 0.8)
+    kinds = {f[2] for f in FLIGHT}
+    got = [f for f in split(r.back) if f[2] in kinds]
+    want = [b"\xea" + f[1:] for f in FLIGHT]
+    r.check(got == want, f"{len(got)} of {len(want)} frames: {[f[:12].hex() for f in got]}")
+    r.check(not [f for f in split(r.other) if f[2] in kinds], "the other port has them too")
+    r.check([a for _, a in r.lines("battery")] == [["16.4", "12.3", "1250", "62"], ["15.8", "9.9", "65536", "7"]], f"battery {r.lines('battery')}")
+    r.check([a for _, a in r.lines("gps")] == [["12", "42", "100"]], f"gps {r.lines('gps')}")
+    r.check([a for _, a in r.lines("flies")] == [["ANGLE"], ["OK"], ["!DIS*"]], f"mode {r.lines('flies')}")
+    r.end()
+
+
+def flight_again(rate):
+    # stopped and begun again in the middle of it: both sides go on where they were
+    r = Radio(f"flight data over three starts, {rate} Hz", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="16", FLIGHT=",".join(f.hex() for f in FLIGHT))
+    r.say(f"rate {rate}")
+    for secs in (1.8, 1.9, 6.5):
+        r.say("mode tx")
+        r.feed(SAFE, secs)
+        r.say("mode off")
+        r.feed(SAFE, 0.8)
+    kinds = {f[2] for f in FLIGHT}
+    got = [f for f in split(r.back) if f[2] in kinds]
+    r.check(got == [b"\xea" + f[1:] for f in FLIGHT] and len(r.lines("begin")) == 3, f"{len(got)} of {len(FLIGHT)} frames: {[f[:12].hex() for f in got]}")
+    r.end()
+
+
+def loud():
+    # the receiver is right beside it: the gain goes down after a few answers, not after ten that cannot be read
+    r = Radio("a loud receiver", ANSWER="93 -61 7 0 99 one", LOUD="22")
+    r.say("rate 500", "mode tx")
+    r.feed(SAFE, 4.5)
+    r.say("mode off")
+    r.feed(SAFE, 0.8)
+    back = [a for _, a in r.lines("back") if a[0] != "none"]
+    low = next((int(a[7]) for a in back if int(a[5]) <= 10), 99)
+    r.check(low <= 5 and back and 2 <= int(back[-1][5]) <= 10, f"gain after so many answers: {[(a[5], a[7]) for a in back]}")
     r.end()
 
 
@@ -536,7 +593,8 @@ tests += [lambda a=a: hears(*a) for a in (
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
-tests += [deaf] + [lambda a=a: answers_missing(*a) for a in ((500, 5, 4), (250, 5, 4), (150, 5, 4), (500, 4, 8), (150, 4, 8))]
+tests += [lambda a=a: flight(*a) for a in ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 4, 5, 0), (333, 4, 1, 3))]
+tests += [deaf, loud] + [lambda q=q: flight_again(q) for q in (250, 333, 500)] + [lambda a=a: answers_missing(*a) for a in ((500, 5, 4), (250, 5, 4), (150, 5, 4), (500, 4, 8), (150, 4, 8))]
 tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
 tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True), (333, 0, False), (100, 4, False), (333, 2, True))]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]

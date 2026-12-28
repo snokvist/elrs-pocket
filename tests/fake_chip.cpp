@@ -8,6 +8,8 @@
 // rate as one link: the next sync packet of the hop order says that it is another number of channels.
 // ANSWER="QUALITY LEVEL SNR FROM TO PHRASE": a receiver with that phrase answers in the slots left out for it ("ear SLOT"), from so many seconds after the
 // first of them on, until then. Every second answer is about something else, the first one too.
+// FLIGHT="HEX,HEX,..": what its flight controller has said, one frame after the other; it goes on when the stick packets say that a piece has come.
+// LOUD: so many dB more than usual, too much for the samples unless its gain is turned down.
 // ANSWER_TURNS="A B": A answers, then B that do not come, and so on; each time it says one % less. DEAF: at that answer slot it gets no samples.
 // HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
@@ -74,6 +76,49 @@ int aux1(uint32_t p) {
 int g_ring = -1; // to here go the samples of what it hears between its packets
 bool g_listened = false;
 
+// The receiver's side of Pieces (packet.h)
+struct Flight {
+  std::vector<std::vector<uint8_t>> all;
+  size_t at = 0, sent = 0, piece = 0; // sent: of all[at]; piece: how much was in the last answer
+  int number = 1, waits = 0;
+  bool until = true, tried = false, again = false; // until: how the bit has to be for it to go on; tried: this piece has been sent; again: it says that both begin anew
+  Flight() {
+    std::istringstream in(std::getenv("FLIGHT") ? std::getenv("FLIGHT") : "");
+    for (std::string h; std::getline(in, h, ',');) {
+      all.emplace_back();
+      for (size_t i = 0; i + 1 < h.size(); i += 2)
+        all.back().push_back(static_cast<uint8_t>(std::stoi(h.substr(i, 2), nullptr, 16)));
+    }
+  }
+  bool busy() const { return at < all.size(); }
+  int say(uint8_t *to, size_t room, int most) { // the piece, and its number
+    piece = 0;
+    if (!busy())
+      return 0;
+    tried = true;
+    if (again)
+      return most;
+    piece = std::min(room, all[at].size() - sent), std::copy_n(all[at].begin() + static_cast<long>(sent), piece, to);
+    return number > 1 && sent + piece == all[at].size() ? 0 : number;
+  }
+  void hears(bool bit) { // in a stick packet
+    if (!busy() || !tried)
+      return;
+    if (bit != until) {
+      if (++waits > 5000) // (as at 500 Hz)
+        again = true, waits = 0, until = !bit;
+      return;
+    }
+    until = !until, waits = 0, tried = false;
+    if (again)
+      return again = false, number = 1, void(sent = 0); // (a real one drops this frame; here it says it once more)
+    const bool end = number > 1 && sent + piece == all[at].size();
+    sent += piece, number++;
+    if (end)
+      at++, sent = 0, number = 1;
+  }
+} g_flight;
+
 void listen(uint32_t k, const studio::elrs::Mode &m) {
   using namespace studio::elrs;
   static double first = 0;
@@ -98,13 +143,17 @@ void listen(uint32_t k, const studio::elrs::Mode &m) {
     set(kCtl + 4 * 44, mem(kCtl + 4 * 44) + 1);
   if (in >> quality >> level >> snr >> from >> to >> phrase && now_s() - first >= from && now_s() - first < to && at < yes) {
     const Uid uid = uid_of_phrase(phrase);
-    const bool full = m.bytes == kFullBytes, link = count++ % 2;
+    const bool full = m.bytes == kFullBytes, link = count++ % 2 || (!g_flight.all.empty() && !g_flight.busy());
     const uint8_t stats[4] = {static_cast<uint8_t>((4 - level) | 0x80), static_cast<uint8_t>(-level), static_cast<uint8_t>(quality - static_cast<int>(no ? turn : 0)), static_cast<uint8_t>(4 * snr)};
     uint8_t b[kFullBytes] = {kTelemetry};
     if (full)
       b[0] |= link ? 4 : 0, std::copy(stats, stats + 4, b + 1);
     else
       b[1] = link ? 1 : 2, std::copy(stats, stats + 4, b + 2);
+    if (!g_flight.all.empty() && full)
+      b[0] = static_cast<uint8_t>(b[0] | g_flight.say(b + (link ? 5 : 1), link ? 6 : 10, 31) << 3);
+    else if (!g_flight.all.empty() && !link)
+      b[1] = static_cast<uint8_t>(2 | g_flight.say(b + 2, 5, 63) << 2);
     if (full) {
       const uint16_t c = crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3));
       b[11] = static_cast<uint8_t>(c), b[12] = static_cast<uint8_t>(c >> 8);
@@ -114,10 +163,12 @@ void listen(uint32_t k, const studio::elrs::Mode &m) {
     std::vector<int> sy;
     symbols_from_bytes(b, m, sy), mirrored = !(uid[5] & 1), w = elrs_burst(m, sy, 5e6, mirrored ? -0.37e6 : 0.37e6, 0, 1, 0);
   }
+  const float loud = 40 * std::pow(10.0f, static_cast<float>(given("LOUD") + (std::getenv("LOUD") ? 3 * (static_cast<int>(mem(kCtl + 4 * 42)) - 14) : 0)) / 20);
+  const auto byte = [](float v) { return static_cast<int8_t>(std::lround(std::clamp(v, -128.0f, 127.0f))); };
   const size_t late = 1750; // 0.35 ms after it has begun to listen
   for (size_t i = 0; i < out.size() / 2; i++) {
-    const auto v = i >= late && i - late < w.size() ? 40.0f * w[i - late] : 0;
-    out[2 * i] = static_cast<int8_t>(std::lround(v.real() + g(rng))), out[2 * i + 1] = static_cast<int8_t>(std::lround((mirrored ? -1 : 1) * v.imag() + g(rng)));
+    const auto v = i >= late && i - late < w.size() ? loud * w[i - late] : 0;
+    out[2 * i] = byte(v.real() + g(rng)), out[2 * i + 1] = byte((mirrored ? -1.0f : 1.0f) * v.imag() + g(rng));
   }
   std::fill(out.begin() + std::min<long>(static_cast<long>(out.size()), 4 * static_cast<long>(mem(kCtl + 4 * 41))), out.end(), int8_t{0});
   if (g_ring >= 0 && ::send(g_ring, out.data(), out.size(), MSG_DONTWAIT | MSG_NOSIGNAL) != static_cast<ssize_t>(out.size()))
@@ -172,6 +223,7 @@ void send(uint32_t k) {
   const uint32_t n = k - first;
   if (packet_type(b) == kSync)
     return known && b[2] == (n & 255) ? void(SAY("sync %u ratio %d\n", k, b[3] >> 1 & 7)) : stale(k);
+  g_flight.hears(b[m.bytes == kFullBytes ? 0 : 6] >> (m.bytes == kFullBytes ? 2 : 6) & 1);
   int s[4];
   sticks_of(b, s);
   const bool full = m.bytes == kFullBytes;

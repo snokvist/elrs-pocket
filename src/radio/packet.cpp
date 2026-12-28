@@ -111,6 +111,28 @@ bool link_of(const uint8_t *b, bool full, Both &out) {
   return true;
 }
 
+bool Pieces::take(const uint8_t *b, crsf::Frame &whole) {
+  if ((b[0] & 3) != kTelemetry || (!_full && (b[1] & 3) != 2)) // (at the others an answer has the one or the other)
+    return false;
+  const int number = _full ? b[0] >> 3 : b[1] >> 2;
+  const uint8_t *from = _full ? b + (b[0] & 4 ? 5 : 1) : b + 2, *to = _full ? b + 11 : b + 7;
+  if (number == (_full ? 31 : 63)) {
+    _turned = !_turned, _next = 1, _f.clear();
+    return false;
+  }
+  if (number == 1 && _next > 1) // (it has begun anew, and what there is of the last one stays without its end)
+    _next = 1, _f.clear();
+  if (number ? number != _next : _next == 1) // (the same once more: it has not heard yet that this one has come)
+    return false;
+  _turned = !_turned, _next++;
+  if (_f.size() < 64)
+    _f.insert(_f.end(), from, to);
+  if (number)
+    return false;
+  whole.swap(_f), _next = 1, _f.clear();
+  return crsf::for_radio(whole);
+}
+
 Packer::Packer(const std::string &phrase, int rate_hz, int ratio) : _m(the_mode(rate_hz)), _ratio(ratio), _uid(uid_of_phrase(phrase)), _seed(link_seed(_uid)), _seq(hop_sequence(_uid)) {
   for (const uint8_t ch : _seq)
     if (!_los.count(ch))
@@ -134,12 +156,12 @@ void Packer::packet(unsigned k, const Channels &c, uint8_t *b, Packet &p) {
     sync(b, static_cast<uint8_t>(index), n, _m.rate_hz);
   } else if (is_full(_m.rate_hz)) {
     const auto half = [](int v) { return std::clamp(v, 0, 2047) >> 1; };
-    b[0] = c[4] > kMid ? 0x80 : 0;
+    b[0] = static_cast<uint8_t>((c[4] > kMid) << 7 | _turned << 2);
     four(0, b + 1, half), four(5, b + 6, half);
   } else {
     four(0, b + 1, stick_to);
     const unsigned turn = n % 7;
-    b[6] = static_cast<uint8_t>((c[4] > kMid) << 7 | turn << 3 | static_cast<unsigned>(turn == 6 ? to_n(c[11], 16) : to_3(c[5 + turn])));
+    b[6] = static_cast<uint8_t>((c[4] > kMid) << 7 | _turned << 6 | turn << 3 | static_cast<unsigned>(turn == 6 ? to_n(c[11], 16) : to_3(c[5 + turn])));
   }
   words(b, ch, p);
 }
