@@ -15,8 +15,9 @@ uint8_t crc8(const uint8_t *b, size_t n) { // polynomial 0xD5
   }
   return c;
 }
-Frame frame(uint8_t type, const std::vector<uint8_t> &load) {
-  Frame f{0xC8, static_cast<uint8_t>(load.size() + 2), type};
+constexpr uint8_t kRadio = 0xEA; // what a module's frames for its radio begin with (EdgeTX before 2.6 takes no others)
+Frame frame(uint8_t type, const std::vector<uint8_t> &load, uint8_t to = 0xC8) {
+  Frame f{to, static_cast<uint8_t>(load.size() + 2), type};
   f.insert(f.end(), load.begin(), load.end());
   f.push_back(crc8(&f[2], f.size() - 2));
   return f;
@@ -43,11 +44,13 @@ Frame link_frame(const Link &l) {
 }
 
 Frame link_frame(const Both &l) {
-  const auto level = [](int dbm) { return static_cast<uint8_t>(std::clamp(-dbm, 0, 255)); };
+  // Unlike a receiver a module gives the levels with their sign: a radio shows them as they are
+  const auto level = [](int dbm) { return static_cast<uint8_t>(static_cast<int8_t>(std::clamp(dbm, -128, 0))); };
   const auto percent = [](int q) { return static_cast<uint8_t>(std::clamp(q, 0, 100)); };
   // (power up and snr down are not known: 0)
   return frame(0x14, {level(l.dbm1), level(l.dbm2), percent(l.quality), static_cast<uint8_t>(static_cast<int8_t>(std::clamp(l.snr, -128, 127))), static_cast<uint8_t>(l.antenna), number(l.rate_hz), 0,
-                      level(l.down_dbm), percent(l.down_quality), 0});
+                      level(l.down_dbm), percent(l.down_quality), 0},
+               kRadio);
 }
 
 Frame timing_frame(double period_s, double early_s) {
@@ -57,7 +60,7 @@ Frame timing_frame(double period_s, double early_s) {
     for (int i = 24; i >= 0; i -= 8)
       p.push_back(static_cast<uint8_t>(v >> i));
   }
-  return frame(0x3A, p);
+  return frame(0x3A, p, kRadio);
 }
 
 bool Parser::feed(const uint8_t *b, size_t n, Channels &out) {

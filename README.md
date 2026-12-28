@@ -65,10 +65,10 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 As ExpressLRS does it, one packet in so many is left out, and the receiver answers in its place: 1 in 16 at 50 Hz, 32 at 100 and 150, 64 at 250, 128 at 333 and 500.
 The chip turns from sending to receiving in 0.15 ms and back in 0.17 ms.
 
-- The page says how the receiver hears this transmitter: "heard 100%, -74 dBm". "No answer" when none has come for 2.5 s: it is not there, does not hear us, or its
-  telemetry is off ("Force telemetry OFF" in its settings).
-- A radio at the USB port or the UART gets the same as from a module: link statistics (CRSF 0x14), four a second, only while answers come in. The power, and the
-  signal-to-noise ratio of the way back, are not known: 0.
+- The page says how the receiver hears this transmitter: "heard 100%, -74 dBm". "No answer" when five in a row have not come (1.1 to 1.9 s, as a module has it): it is not there, does not hear
+  us, or its telemetry is off ("Force telemetry OFF" in its settings).
+- A radio at the USB port or the UART gets link statistics as from a module (CRSF 0x14), four a second, only while answers come in. The power, and the
+  signal-to-noise ratio of the way back, are not known: 0. Not tried with a real radio.
 - **Not there yet:** what else a receiver sends (battery, GPS, flight mode). It is received, and thrown away.
 - The packet right after an answer can have sticks that are one packet older.
 
@@ -119,7 +119,7 @@ CRSF, 8N1, both directions, the same on both.
 - **AUX1 is on or off**, with 16 channels too: every packet says which.
 - **USB with nobody reading:** nothing is kept while no computer is connected. When one is, but no program reads the port, some 20 frames wait in the USB
   controller: a program that opens the port later should throw away what comes in the first 0.1 s.
-- **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least three a second. It begins to send when AUX1 is low, and says "disarmed" for the first 0.1 s in any case. When none comes for half a
+- **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least three a second. It begins to send when AUX1 is low, and says "disarmed" in all packets of the first 0.1 s in any case. When none comes for half a
   second it stops sending; it begins again by itself once they are back **and AUX1 has been low**. The same if AUX1 goes high while the chip still starts.
   The port they come from does not get the channels back: an echo would keep them alive.
 - While receiving, what comes in is not used: nothing is sent back to the radio.

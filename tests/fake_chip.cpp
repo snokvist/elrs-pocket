@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // A chip that is only memory, in place of cyw43_chip.cpp and cyw43.cpp: the sender (chip/cyw43_tx.cpp) and the radio program run on it
 // as they are. It goes through its slots as chip/tx/tx.c does, and says on stderr what would go on the air: "air SLOT AUX1 THROTTLE",
-// "sync SLOT", "stale SLOT" (not the packet of this slot), "begin", "end". START: seconds a start takes. DAMAGED: the tones do not arrive in it as they were written.
+// "sync SLOT", "stale SLOT" (not the packet of this slot), "slow SLOT", "begin", "end". START: seconds a start takes. DAMAGED: the tones do not arrive in it as they were written.
 // HOT: it is too hot. FROZEN: at that slot its program stands still. HELD_UP: so many ms the host does not get on ("held"), once: right after the first disarmed
 // packet that follows an armed one is on the air, or with HELD_AT=newest in the middle of handing it over, when only that one is there. HELD_AT=rate: before the
 // change to 50 Hz. HEAR="RATE CHANNELS SECONDS, .." (8, 12, 16; 0: "hybrid"): what it hears of a radio with the phrase "one"; one part after the other, at the same
 // rate as one link: the next sync packet of the hop order says that it is another number of channels.
 // ANSWER="QUALITY LEVEL SNR FROM TO PHRASE": a receiver with that phrase answers in the slots left out for it ("ear SLOT"), from so many seconds after the
-// first of them on, until then. Every second answer is about something else.
+// first of them on, until then. Every second answer is about something else, the first one too.
+// HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -43,9 +44,17 @@ uint32_t mem(uint32_t a) { std::lock_guard<std::mutex> l(g_m); return g_mem[a]; 
 void set(uint32_t a, uint32_t v) { std::lock_guard<std::mutex> l(g_m); g_mem[a] = v; }
 #define SAY(...) (std::fprintf(stderr, "%.3f ", now_s()), std::fprintf(stderr, __VA_ARGS__))
 
-void hold() {
+// On a busy computer this chip itself can fall behind, which a real one does not. The places it is at have been used again then: "slow SLOT", and what it
+// sends says nothing about the program
+bool g_slow = false;
+void stale(uint32_t k) { // not the packet of this slot
+  if (!g_slow)
+    SAY("stale %u\n", k);
+}
+
+void hold(bool again = false) {
   static bool held = false;
-  if (!held)
+  if (!held || again)
     held = true, SAY("held\n"), nap(given("HELD_UP") * 1e-3);
 }
 
@@ -82,7 +91,7 @@ void listen(uint32_t k, const studio::elrs::Mode &m) {
   bool mirrored = false;
   if (in >> quality >> level >> snr >> from >> to >> phrase && now_s() - first >= from && now_s() - first < to) {
     const Uid uid = uid_of_phrase(phrase);
-    const bool full = m.bytes == kFullBytes, link = count++ % 2 == 0;
+    const bool full = m.bytes == kFullBytes, link = count++ % 2;
     const uint8_t stats[4] = {static_cast<uint8_t>(-level | 0x80), 0, static_cast<uint8_t>(quality), static_cast<uint8_t>(4 * snr)};
     uint8_t b[kFullBytes] = {kTelemetry};
     if (full)
@@ -122,12 +131,17 @@ void send(uint32_t k) {
   // Which number is the link's first? Its first sync packet says so, and everything after it has to fit
   static int link_rate = 0;
   static bool known = false;
-  static uint32_t first = 0;
+  static uint32_t first = 0, ratio = 0;
+  static std::vector<uint32_t> early; // slots it listened in before that
   if (rate != link_rate)
-    link_rate = rate, known = false;
+    link_rate = rate, known = false, early.clear();
+  // (a real receiver answers in no others, wherever this one is listened to)
+  const auto its = [&](uint32_t n) { return ratio && (n - first) % ratio == 0; };
   if (mem(p) >> 31) {
     g_listened = true;
-    return !known || static_cast<int>(mem(p) & 127) == pack.place(k) ? listen(k, m) : void(SAY("stale %u\n", k));
+    if (!known)
+      early.push_back(k);
+    return !known || (its(k) && static_cast<int>(mem(p) & 127) == pack.place(k)) ? listen(k, m) : stale(k);
   }
   std::vector<int> sy;
   for (uint32_t i = 0; i < mem(kHead + 4); i++)
@@ -139,12 +153,18 @@ void send(uint32_t k) {
   if (packet_type(b) == kSync && b[3] >> 4 != (rate == 50 ? 9 : rate == 100 ? 8 : rate == 150 ? 7 : rate == 250 ? 6 : rate == 333 ? 5 : 4))
     return void(SAY("sync %u to %d at %d\n", k, b[3] >> 4, rate));
   if (packet_type(b) == kSync && !known) {
-    const uint32_t n = static_cast<uint32_t>(b[1] * m.hop_every + b[2] % m.hop_every);
-    known = b[2] == (n & 255), first = k - n, pack.begin(first);
+    uint32_t n = static_cast<uint32_t>(b[1] * m.hop_every + b[2] % m.hop_every); // (in the first pass; the one there can have been missed)
+    for (int pass = 0; pass < 8 && !known; pass++)
+      known = b[2] == (n & 255), n += known ? 0 : static_cast<uint32_t>(m.hop_every * kHopLength);
+    first = k - n, pack.begin(first);
+    ratio = b[3] >> 1 & 7 ? 256u >> (b[3] >> 1 & 7) : 0;
+    for (const uint32_t e : early)
+      if (!its(e))
+        stale(e);
   }
   const uint32_t n = k - first;
   if (packet_type(b) == kSync)
-    return void(SAY("%s %u ratio %d\n", known && b[2] == (n & 255) ? "sync" : "stale", k, b[3] >> 1 & 7));
+    return known && b[2] == (n & 255) ? void(SAY("sync %u ratio %d\n", k, b[3] >> 1 & 7)) : stale(k);
   int s[4];
   sticks_of(b, s);
   const bool full = m.bytes == kFullBytes;
@@ -152,7 +172,7 @@ void send(uint32_t k) {
   Packer::Packet want;
   pack.packet(k, crsf::at_rest(), as, want);
   if (known && (mem(p) != want[0] || (!full && (b[6] >> 3 & 7) != static_cast<int>(n % 7))))
-    SAY("stale %u\n", k);
+    stale(k);
   const int aux1 = b[full ? 0 : 6] >> 7;
   SAY("air %u %d %d\n", k, aux1, s[2]);
   static int armed = 0;
@@ -263,7 +283,10 @@ void cpu() {
     while (now_s() < t - 0.00015)
       tell();
     const uint32_t out = mem(kCtl + 4 * 28);
-    g_listened = false, send(k);
+    g_listened = false, g_slow = now_s() - t > 10 * slot;
+    if (g_slow)
+      SAY("slow %u\n", k);
+    send(k);
     if (mem(kCtl + 4 * 28) != out || g_listened)
       continue;
     while (now_s() < t + 0.55 * slot)
@@ -325,6 +348,17 @@ void Cyw43Chip::ops(const std::vector<Op> &o, uint32_t *r, size_t) {
       for (uint32_t k = 0; k < x.val / 4; k++)
         std::memcpy(&g_mem[x.addr + 4 * k], reinterpret_cast<const char *>(&o[i + 1]) + 4 * k, 4);
       i += (x.val + sizeof(Op) - 1) / sizeof(Op);
+      if (at == "packets" && i + 1 < o.size() && o[i + 1].op == kBlock && o[i + 1].addr == kPkt) {
+        l.unlock();
+        const auto says = [](uint32_t a, uint32_t end, int what) {
+          for (; a < end; a += 64)
+            if (!(mem(a) >> 31) && aux1(a) == what)
+              return true;
+          return false;
+        };
+        if (says(x.addr, x.addr + x.val, 0) && says(kPkt, kPkt + o[i + 1].val, 1))
+          hold(true);
+      }
     } else {
       if (x.addr == kCtl + 4 * 3 && x.val > 3000000 && at == "rate")
         l.unlock(), hold(), l.lock();

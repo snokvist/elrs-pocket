@@ -59,7 +59,8 @@ static void test_crsf() {
   crsf::Both both;
   both.dbm1 = -74, both.dbm2 = -80, both.quality = 98, both.snr = -6, both.antenna = 1, both.rate_hz = 333, both.down_dbm = -91, both.down_quality = 96;
   const auto m = crsf::link_frame(both);
-  CHECK((m.size() == 14 && std::vector<uint8_t>(m.begin() + 2, m.end() - 1) == std::vector<uint8_t>{0x14, 74, 80, 98, 250, 1, 8, 0, 91, 96, 0}));
+  CHECK((m.size() == 14 && std::vector<uint8_t>(m.begin() + 2, m.end() - 1) == std::vector<uint8_t>{0x14, 256 - 74, 256 - 80, 98, 250, 1, 8, 0, 256 - 91, 96, 0}));
+  CHECK(l[0] == 0xC8 && m[0] == 0xEA); // (to a flight controller, to a radio)
 }
 
 static void test_packets() {
@@ -143,7 +144,7 @@ static void test_rates() { // what differs from one rate to the next
   CHECK(threw);
   // to the radio: 4 ms a packet, and it was 0.1 ms late
   const crsf::Frame f = crsf::timing_frame(0.004, -0.0001);
-  const uint8_t want[14] = {0xC8, 13, 0x3A, 0xEA, 0xEE, 0x10, 0, 0, 0x9C, 0x40, 0xFF, 0xFF, 0xFC, 0x18};
+  const uint8_t want[14] = {0xEA, 13, 0x3A, 0xEA, 0xEE, 0x10, 0, 0, 0x9C, 0x40, 0xFF, 0xFF, 0xFC, 0x18};
   CHECK(f.size() == 15 && std::equal(want, want + 14, f.begin()));
 }
 
@@ -682,6 +683,8 @@ static void test_heard() {
   CHECK(heard(high, 0.7) == "swalert.wav ");
   CHECK(heard("tx 0 0 40", 1) == "--raw "); // the sticks stay away
   CHECK(heard("state starting", 0.2).empty() && heard("state sending", 0.2) == "--raw " && heard(low, 0.3).empty() && heard(high, 0.2) == "armed.wav " && heard(low, 0.2) == "disarm.wav ");
+  // The receiver answers, then does not, then does
+  CHECK(heard("back none", 0.1).empty() && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemco.wav " && heard("back none", 0.2) == "telemko.wav " && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemok.wav ");
   // What changes while it sends is written when it is off the air, also when the app ends then
   script(d + "/pw-play", "echo \"${1##*/}\" >> " + d + "/heard\ntrap 'echo cut >> " + d + "/heard; exit' TERM\nsleep 1 &\nwait\n");
   CHECK(heard(high, 0.2) == "armed.wav ");

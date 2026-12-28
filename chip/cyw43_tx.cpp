@@ -204,6 +204,11 @@ void Cyw43Tx::change(const Cyw43TxHead &head, int slot_us) {
   }
 }
 
+void Cyw43Tx::none_after(unsigned k) {
+  if (_count > k + 1)
+    ops({{kWrite32, kCtl + 4 * 29, _count = k + 1}});
+}
+
 void Cyw43Tx::newest(unsigned k, const Cyw43TxPacket &p, bool alone) {
   std::vector<Op> o;
   if (alone && _count > k + 1)

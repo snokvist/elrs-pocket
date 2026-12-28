@@ -273,13 +273,12 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
 class Answers {
 public:
   struct Now {
-    bool there = false; // the receiver hears us: an answer came within kLost
+    bool there = false; // the receiver hears us, and has said how well: link is that, and its last answer is not too old
     crsf::Both link;
     int gain = 14;
     unsigned read = 0, of = 0;
   };
-  static constexpr double kLost = 2.5; // s, as ExpressLRS's modules have it
-  Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m) : _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
+  Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m, int ratio) : _lost(std::max(0.512, 5 * ratio * 1e-6 * m.slot_us)), _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
   ~Answers() {
     {
       std::lock_guard<std::mutex> l(_mx);
@@ -289,13 +288,14 @@ public:
   }
   Now now() {
     std::lock_guard<std::mutex> l(_mx);
-    _now.there = now_s() - _at < kLost;
+    _now.there = _told && now_s() - _at < _lost;
     return _now;
   }
   static int listen_us(const Mode &m) { return static_cast<int>(1e6 * m.burst_s()) + 400; }
 
 private:
   static constexpr double kFs = wsdr::Cyw43Rx::kFs;
+  const double _lost; // s without an answer until the receiver counts as gone: five in a row, as ExpressLRS's modules have it
   const size_t _bytes;
   const Mode &_m;
   const uint16_t _seed, _seed16;
@@ -305,6 +305,7 @@ private:
   std::deque<std::vector<int8_t>> _q;
   Now _now;
   double _at = -1e9; // of the last answer
+  bool _told = false; // it has said how well it hears us, since it came (or came back). Every second answer can be about something else
   std::thread _take, _work; // (last: they use the others)
 
   void take(wsdr::Cyw43Tx &tx) {
@@ -375,12 +376,12 @@ private:
       if (last.size() > 25)
         last.pop_front();
       if (s.ok)
-        _at = t, _now.read++, _now.link.down_dbm = static_cast<int>(s.dbfs) - 3 * (gain.step - 14) - 36; // (as in receive())
+        _told = _told && t - _at < _lost, _at = t, _now.read++, _now.link.down_dbm = static_cast<int>(s.dbfs) - 3 * (gain.step - 14) - 36; // (as in receive())
       _now.of++;
       if (says)
-        link.down_dbm = _now.link.down_dbm, _now.link = link;
+        link.down_dbm = _now.link.down_dbm, _now.link = link, _told = true;
       _now.link.down_quality = static_cast<int>(100 * std::count(last.begin(), last.end(), true) / static_cast<long>(last.size()));
-      if (t - _at < kLost ? gain.slot(s) : gain.searching(t))
+      if (t - _at < _lost ? gain.slot(s) : gain.searching(t))
         _now.gain = gain.step;
     }
   }
@@ -470,7 +471,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
       tx.change(pack.head(), pack.mode().slot_us), st = tx.status(), std::puts("state sending");
     std::unique_ptr<Answers> answers;
     if (all && ratio)
-      answers = std::make_unique<Answers>(tx, uid_of_phrase(phrase), pack.mode());
+      answers = std::make_unique<Answers>(tx, uid_of_phrase(phrase), pack.mode(), ratio);
     int gain = cfg.gain;
     // A receiver that has just been told to come here needs a moment for it, and is not to miss the first packets: they are on the channel it waits on
     const unsigned first = st.slot + 1 + static_cast<unsigned>(std::ceil(0.05 / slot));
@@ -481,8 +482,9 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
     bool armed = false; // what is in store on the chip says so
     // Then it says disarmed for a tenth of a second whatever AUX1 does: a receiver must have heard that before it hears armed. (The first packet
     // can miss its time: with AUX1 high right after, the first one on the air would say armed)
-    const unsigned kCalm = std::max(5u, static_cast<unsigned>(0.1 / slot));
-    unsigned calm = 0;
+    // Only packets with sticks count: the link's first slots are the receiver's, and for sync packets
+    const unsigned kCalm = 1 + static_cast<unsigned>(std::ceil(0.1 / slot));
+    unsigned calm = 0; // so many are still to come
     std::vector<wsdr::Cyw43TxPacket> store;
     // Each time round is one packet: at the last moment before it goes out, the newest sticks there are
     for (unsigned k = first; all && !st.ended; k++) { // (ended: there is no next packet, and no time for it to wait for)
@@ -498,9 +500,9 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         ports.read();
       bool there = sticks(c);
       if (!safe && there && c[4] <= crsf::kMid)
-        safe = true, calm = k + kCalm;
+        safe = true, calm = kCalm;
       safe = safe && there;
-      if (safe && k < calm)
+      if (safe && calm)
         c[4] = std::min<uint16_t>(c[4], crsf::kLow);
       there = safe;
       if (last)
@@ -509,8 +511,11 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         const bool low = c[4] <= crsf::kMid, stored = k < queued;
         if (begins)
           pack.begin(k), begins = false;
+        bool says = false; // this slot's packet has sticks
         if (stored && !pack.answer(k)) // (disarmed: what is in store still says armed, and must not go out after this one should this program be held up now)
-          pack.packet(k, c, bytes, p), tx.newest(k, p, low && armed);
+          pack.packet(k, c, bytes, p), tx.newest(k, p, low && armed), says = (bytes[0] & 3) == kSticks;
+        else if (stored && low && armed)
+          tx.none_after(k);
         armed = !low;
         ports.send(crsf::channels_frame(c), port); // (not to where they come from: an echo there would keep them alive for ever)
         // All that is in store is made anew: should that be all there is in time, it is one packet old and no more
@@ -520,7 +525,8 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
           if (pack.answer(n))
             store.push_back(tx.listen(pack.place(n)));
           else
-            pack.packet(n, c, bytes, p), store.push_back(p);
+            pack.packet(n, c, bytes, p), store.push_back(p), says = says || (n == k && (bytes[0] & 3) == kSticks);
+        calm -= calm && says;
         tx.packets(from, store), queued = std::max(queued, from + static_cast<unsigned>(store.size()));
       }
       st = tx.status();

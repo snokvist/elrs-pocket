@@ -182,6 +182,29 @@ def held_up(rate, ms, bye, **at):
     r.end()
 
 
+def held_up_between(rate):
+    # what is in store goes to the chip in two parts where its places begin anew: held up between them, right after it is disarmed. Every second slot
+    # is the receiver's, so that it often happens in one of these
+    r = Radio(f"held up in the middle of the store at {rate} Hz", HELD_UP="30", HELD_AT="packets", ELRS_RATIO="2")
+    r.say(f"rate {rate}", "mode tx")
+    r.feed(SAFE, 1.6)
+    spans = []
+    for _ in range(16):
+        r.feed(ARMED, 0.15)
+        t = r.now()
+        r.feed(SAFE, 0.2)
+        spans.append((t, r.now()))
+    n = slow = 0
+    for t, end in spans:
+        a = [x for at, x in r.air(t) if at < end]
+        slow += any(at < end for at, _ in r.lines("slow", t))
+        n += 0 in a and 1 in a[a.index(0):] and not any(at < end for at, _ in r.lines("slow", t))
+    held = [t for t, _ in r.lines("held")]
+    r.check(len(held) >= 3 and sum(x for _, x in r.air()) > 16, f"held {len(held)} times: little was tried")
+    r.check(not n and slow < 8, f"armed again after disarmed, {n} times of {len(spans)}; this computer was too slow {slow} times")
+    r.end()
+
+
 def held_up_at_change(ms):
     # before the change from the last rate it announced on: up to a second the run goes on, after that the chip has ended it, and it begins again at once
     r = Radio(f"held up {ms} ms at the change of rate", HELD_UP=str(ms), HELD_AT="rate")
@@ -265,14 +288,15 @@ def answered(rate, gone=False, phrase="one", off=False):
     r.check(heard and all((k - heard[0]) % ratio == 0 for k in heard) and len(heard) >= (max(slots) - min(slots)) // ratio - 1, f"it listens at {heard[:9]}")
     if phrase != "one":
         return r.check(not got and set(map(tuple, back)) == {("none",)}, f"taken for ours: {back[-1:]}"), r.end()
-    want = [61, 0, 93, 7, 1, {50: 2, 100: 4, 150: 5, 250: 7, 333: 8, 500: 9}[rate], 0]
+    want = [256 - 61, 0, 93, 7, 1, {50: 2, 100: 4, 150: 5, 250: 7, 333: 8, 500: 9}[rate], 0]
     r.check(len(got) > (8 if gone else 6), f"{len(got)} frames")
-    r.check(all(list(f[3:10]) == want for f in got[2:]) and got[-1][10] in range(40, 53), f"they say {[list(f[3:13]) for f in got[2:5]]}, not {want}")
+    r.check(all(list(f[3:10]) == want for f in got) and got[-1:] and got[-1][10] in range(256 - 52, 256 - 39), f"they say {[list(f[3:13]) for f in got[:5]]}, not {want}")
     says = [a for a in back if a[0] != "none"]
-    r.check(says and says[-1][:3] == ["93", "-61", "7"], f"the app is told {back[-3:]}")
+    r.check(says and all(a[:3] == ["93", "-61", "7"] for a in says), f"the app is told {says[:2]} .. {back[-3:]}")
+    r.check(all(f[0] == 0xEA for f in got), "not to the radio")
     r.check((back[-1][0] == "none") == gone and back[0][0] == "none", f"in the end: {back[-1]}, first: {back[0]}")
-    if gone: # 1.5 s of answers, 2.5 s later it is known to be away
-        r.check(len(got) < 4.6 / 0.24, f"{len(got)} frames, though the receiver is away")
+    if gone: # 1.5 s of answers; when five have not come it is known to be away
+        r.check(len(got) < (1.5 + 5 * ratio / rate + 0.4) / 0.24, f"{len(got)} frames, though the receiver is away")
     r.end()
 
 
@@ -283,19 +307,19 @@ def quick_arm(rate, ms, silence):
     if silence:
         r.feed(SAFE, 1.5), r.feed(ARMED, 0.5), r.feed(None, 0.75)
     t, n = r.now(), len(r.lines("state"))
-    while not silence and ["sending"] not in [l for _, l in r.lines("state")] and r.now() < t + 4:
+    begun = lambda: r.lines("air") or any("ratio" in l for _, l in r.lines("sync")) # (the link's first packet: not what it says on the other rates before)
+    while not silence and not begun() and r.now() < t + 4:
         os.write(r.usb, SAFE), time.sleep(0.001)
     t = r.now()
     if silence:
         os.write(r.usb, SAFE)
-    time.sleep(ms * 1e-3)
+    time.sleep(ms * 1e-3 + (1.5 / rate if silence else 0)) # (one look at the low AUX1 it must have had)
     r.feed(ARMED, 0.6)
     air = r.air(t)
     a = [x for _, x in air]
-    # (or none at all: it has seen no low AUX1 then, and waits for one)
-    r.check(not a or (a[0] == 0 and a[-1] == 1), f"AUX1 on the air: {a[:12]} .. {a[-3:]}")
+    r.check(a and a[0] == 0 and a[-1] == 1, f"AUX1 on the air: {a[:12]} .. {a[-3:]}")
     armed = [at for at, x in air if x]
-    r.check(not armed or (armed[0] - air[0][0] > 0.075 and a.index(1) >= 4), f"armed {1e3 * (armed[0] - air[0][0]) if armed else 0:.0f} ms and {a.index(1) if armed else 0} packets after the first")
+    r.check(armed and armed[0] - air[0][0] > 0.09 and a.index(1) >= 5, f"armed {1e3 * (armed[0] - air[0][0]) if armed else 0:.0f} ms and {a.index(1) if armed else 0} packets after the first")
     r.end()
 
 
@@ -352,7 +376,7 @@ def timing():
                 buf = (buf + os.read(r.usb, 4096))[-256:]
             except BlockingIOError:
                 continue
-            i = buf.find(b"\xc8\x0d\x3a")
+            i = buf.find(b"\xea\x0d\x3a")
             if 0 <= i <= len(buf) - 15:
                 off.append((int.from_bytes(buf[i + 10:i + 14], "big", signed=True) / 1e4, 1e3 * (time.monotonic() - wrote)))
                 buf = b""
@@ -444,7 +468,7 @@ def newest(rate):
     # before it began, it told receivers at each other rate where to go
     told = {(int(l[2]), int(l[4])) for _, l in r.lines("sync") if len(l) > 3}
     r.check(told == {({50: 9, 100: 8, 250: 6, 333: 5}[rate], x) for x in {50, 100, 150, 250, 333, 500} - {rate}}, f"does not announce its rate: {told}")
-    i = r.back.find(b"\xc8\x0d\x3a\xea\xee\x10")
+    i = r.back.find(b"\xea\x0d\x3a\xea\xee\x10")
     r.check(i >= 0 and int.from_bytes(r.back[i + 6:i + 10], "big") == {50: 200000, 100: 100000, 250: 40000, 333: 30030}[rate], "the radio is not told when")
     r.end()
 
@@ -480,6 +504,7 @@ tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
 tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True), (333, 0, False), (100, 4, False), (333, 2, True))]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]
 tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]
+tests += [lambda q=q: held_up_between(q) for q in (250, 333, 500)]
 tests += [lambda q=q: newest(q) for q in (50, 100, 250, 333)]
 threads = [threading.Thread(target=f) for f in tests]
 for t in threads:

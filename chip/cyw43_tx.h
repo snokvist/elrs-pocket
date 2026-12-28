@@ -74,6 +74,7 @@ public:
   // The same packet once more, with what has come since: it takes the first one's place if it is there in time. On the same frequency.
   // alone: first of all, those after it are taken away again. Whatever holds this program up then, none of them goes out after this one
   void newest(unsigned k, const Cyw43TxPacket &p, bool alone = false);
+  void none_after(unsigned k); // the same for a slot that has no packet: what has been handed over for later ones does not go out any more
   double due(unsigned k) const { return _t0 + k * _slot; } // when it begins, on now_s()'s clock; status() keeps it right
   // When to take what is newest(): 0.35 ms before, of which the chip has 0.07 and the way there 0.1; earlier for a while after one that came too late.
   // status() sees that: call it once a packet
