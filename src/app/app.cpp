@@ -378,21 +378,19 @@ void App::draw(Canvas &c) {
     c.text_scaled(190, 18, s == "waiting" ? "WAIT" : armed ? "ARMED" : "SAFE", s == "waiting" ? kWarn : armed ? kErr : kOk, 2);
     int y = 52;
     const auto row = [&](const char *name, const std::string &v, Px col = kText) { c.text(190, y, name, kDim), c.text(232, y, v, col), y += 13; };
-    // What the model says takes the first two rows, for a minute; it comes every few seconds, and after 20 s it is no news any more
-    const auto &f = _radio.flight;
-    const auto age = [&](double at) { return _radio.now - at; };
-    const auto fresh = [&](double at) { return age(at) < 20 ? kText : kDim; };
-    if (s == "sending" && age(f.battery_at) < 60)
-      std::snprintf(b, sizeof b, "%.1fV %dmAh", f.volts, f.mah), row("batt", b, fresh(f.battery_at));
+    // What the model says takes the first two rows
+    const auto volts = RadioClient::battery(_radio.flight, _radio.now), mode = RadioClient::mode(_radio.flight, _radio.now), sats = RadioClient::satellites(_radio.flight, _radio.now);
+    if (s == "sending" && !volts.text.empty())
+      row("batt", volts.text, volts.news ? kText : kDim);
     else
       row("from", _set.source == "keys" ? "keys" : _set.source == "usb" ? "USB" : "UART");
     if (s == "waiting") {
       draw_wrapped(c, 190, y, 126, _radio.sticks ? "Switch AUX1 off (disarm) to begin" : "for sticks to come in", kWarn, 112);
     } else {
-      const bool gps = age(f.gps_at) < 60, mode = age(f.mode_at) < 60;
-      if ((gps || mode) && _radio.tx.temp < 70)
-        row("model", (mode ? f.mode.substr(0, gps ? 7 : 14) : "") + (gps ? (mode ? " " : "") + std::to_string(f.satellites) + " sat" : ""), fresh(std::max(f.gps_at, f.mode_at)));
-      else
+      if (!(mode.text + sats.text).empty() && _radio.tx.temp < 70) {
+        const int after = mode.text.empty() ? 232 : c.text(232, y, mode.text + " ", mode.news ? kText : kDim);
+        c.text(after, y, sats.text, sats.news ? kText : kDim), row("model", "");
+      } else
         row("chip", std::to_string(_radio.tx.temp) + " C, " + std::to_string(_radio.tx.seconds) + " s", _radio.tx.temp >= 75 ? kErr : kText);
       if (_radio.tx.silent)
         row("", "NO STICKS", kErr);

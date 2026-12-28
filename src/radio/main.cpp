@@ -139,9 +139,9 @@ public:
   }
 
   // What was heard was as strong as it can get. Twice in a row it is no stray burst of somebody's Wi-Fi: down at once. (An answer comes only
-  // four times a second at 500 Hz: ten of them missed is a long time)
-  bool over(bool is) {
-    _over = is ? _over + 1 : 0;
+  // four times a second at 500 Hz: ten of them missed is a long time.) Not when a receiver is there that is weaker: then it is somebody else
+  bool over(bool is, bool there) {
+    _over = is && (!there || _last > -14) ? _over + 1 : 0;
     if (_over < 2)
       return false;
     _over = _n = _missed = 0, _sum = 0, _since = -1;
@@ -290,12 +290,16 @@ public:
     unsigned read = 0, of = 0;
   };
   Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m, int ratio, Pieces &pieces) : _lost(std::max(0.512, 5 * ratio * 1e-6 * m.slot_us) + 0.02), _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _pieces(pieces), _turned(pieces.turned()), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
-  ~Answers() {
+  ~Answers() { stop(); }
+  void stop() { // what it has read by then next() still gives: the receiver has been told that it is here
     {
       std::lock_guard<std::mutex> l(_mx);
       _stop = true;
     }
-    _cv.notify_one(), _take.join(), _work.join();
+    _cv.notify_one();
+    for (std::thread *t : {&_take, &_work})
+      if (t->joinable())
+        t->join();
   }
   Now now() {
     std::lock_guard<std::mutex> l(_mx);
@@ -412,7 +416,7 @@ private:
       if (says)
         link.down_dbm = _now.link.down_dbm, _now.link = link, _told = true;
       _now.link.down_quality = static_cast<int>(100 * std::count(last.begin(), last.end(), true) / static_cast<long>(last.size()));
-      if (gain.over(over) || (t - _at < _lost ? gain.slot(s) : gain.searching(t)))
+      if (gain.over(over, t - _at < _lost) || (t - _at < _lost ? gain.slot(s) : gain.searching(t)))
         _now.gain = gain.step;
     }
   }
@@ -455,6 +459,17 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
   // In store on the chip beyond the next one: 30 to 40 ms, for when this CPU is held up. A module goes on with its last sticks then too
   const unsigned kAhead = std::clamp(static_cast<unsigned>(std::ceil(0.03 / slot)), 2u, 20u);
   const unsigned kGoodbye = static_cast<unsigned>(0.3 / slot); // packets that say disarmed, before it goes off the air
+  const auto hand_on = [&](const crsf::Frame &f) { // what the flight controller says
+    if (port >= 0)
+      ports.send_to(static_cast<Ports::Which>(port), f);
+    crsf::Flight is;
+    switch (crsf::about(f, is)) {
+    case crsf::About::Battery: std::printf("battery %.1f %.1f %d %d\n", is.volts, is.amps, is.mah, is.percent); break;
+    case crsf::About::Gps: std::printf("gps %d %d %d\n", is.satellites, is.kmh, is.metres); break;
+    case crsf::About::Mode: std::printf("flies %s\n", is.mode.c_str()); break;
+    case crsf::About::Other: break;
+    }
+  };
   uint8_t bytes[kFullBytes];
   Packer::Packet p;
   before_others(kPackets);
@@ -558,8 +573,8 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         // All that is in store is made anew: should that be all there is in time, it is one packet old and no more
         const unsigned from = k + stored;
         store.clear();
-        // (Not in newest() before: held up right after that, the next packet would have the bit as it was, and turned back it confirms a piece that has not come)
-        if (answers)
+        // (Not in newest() before: held up right after that, the next packet would have the bit as it was, and turned back it confirms a piece that has not come. For the same reason only when all of the store goes to the chip in one piece: it does within 21 packets)
+        if (answers && from % tx.kRing + kAhead < tx.kRing)
           pack.confirm(answers->turned());
         for (unsigned n = from; n <= k + kAhead && (!last || n < last); n++)
           if (pack.answer(n))
@@ -588,20 +603,15 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
           ports.send_to(static_cast<Ports::Which>(port), crsf::link_frame(link));
         a.there ? std::printf("back %d %d %d %d %d %d %u %u\n", link.quality, link.antenna && link.dbm2 ? link.dbm2 : link.dbm1, link.snr, link.down_quality, link.down_dbm, a.gain, a.read, a.of) : std::puts("back none");
       }
-      if (crsf::Frame f; answers && answers->next(f)) {
-        if (port >= 0)
-          ports.send_to(static_cast<Ports::Which>(port), f);
-        crsf::Flight is;
-        switch (crsf::about(f, is)) {
-        case crsf::About::Battery: std::printf("battery %.1f %.1f %d %d\n", is.volts, is.amps, is.mah, is.percent); break;
-        case crsf::About::Gps: std::printf("gps %d %d %d\n", is.satellites, is.kmh, is.metres); break;
-        case crsf::About::Mode: std::printf("flies %s\n", is.mode.c_str()); break;
-        case crsf::About::Other: break;
-        }
-      }
+      if (crsf::Frame f; answers && answers->next(f))
+        hand_on(f);
       if (tick - told > 0.5)
         told = tick;
     }
+    if (answers)
+      answers->stop();
+    for (crsf::Frame f; answers && answers->next(f);)
+      hand_on(f);
     answers.reset();
     const auto r = tx.stop();
     std::printf("done %u %u %u %u %d %u\n", r.slots, r.sent, r.empty, r.late, r.temp_most, r.newest);

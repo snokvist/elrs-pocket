@@ -31,7 +31,7 @@ public:
     bool there = false; // it hears us
     int quality = 0, dbm = 0, snr = 0, down_quality = 0, down_dbm = 0;
   } back;
-  struct { // what its flight controller says, and when it came (-1e9: never)
+  struct Flight { // what its flight controller says, and when it came (-1e9: never)
     double volts = 0, amps = 0, battery_at = -1e9, gps_at = -1e9, mode_at = -1e9;
     int mah = 0, percent = 0, satellites = 0, kmh = 0, metres = 0;
     std::string mode;
@@ -39,6 +39,13 @@ public:
   double now = 0; // at the last update(), as flight's times
   std::string usb = "none", uart = "off"; // ports.h
   bool usb_in = false, uart_in = false;
+
+  // The page's words for these. It comes every few seconds: after 20 s it is no news any more, after a minute it is gone ("")
+  struct Said {
+    std::string text;
+    bool news = false;
+  };
+  static Said battery(const Flight &f, double now), mode(const Flight &f, double now), satellites(const Flight &f, double now);
 
 private:
   pid_t _pid = -1;

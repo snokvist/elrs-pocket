@@ -120,6 +120,8 @@ bool Pieces::take(const uint8_t *b, crsf::Frame &whole) {
     _turned = !_turned, _next = 1, _f.clear();
     return false;
   }
+  if (number == 1 && _next == 2 && std::equal(_f.begin(), _f.end(), from, to)) // (it has not heard yet that this one has come. To turn the bit back now would confirm the next)
+    return false;
   if (number == 1 && _next > 1) // (it has begun anew, and what there is of the last one stays without its end)
     _next = 1, _f.clear();
   if (number ? number != _next : _next == 1) // (the same once more: it has not heard yet that this one has come)

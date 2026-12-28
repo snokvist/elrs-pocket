@@ -66,6 +66,8 @@ Frame timing_frame(double period_s, double early_s) {
 bool for_radio(Frame &f) {
   if (f.size() < 4 || f[1] < 2 || f[1] > 62 || f.size() < f[1] + 2u || crc8(&f[2], f[1] - 1u) != f[f[1] + 1u])
     return false;
+  if ((f[2] >= 0x14 && f[2] <= 0x17) || f[2] == 0x3A || f[0] == 0x10) // (0x10: a piece of MAVLink, which is no CRSF)
+    return false;
   f.resize(f[1] + 2u), f[0] = kRadio;
   return true;
 }
@@ -108,7 +110,7 @@ bool Parser::feed(const uint8_t *b, size_t n, Channels &out) {
       i++;
       continue;
     }
-    if (_b[i + 2] == 0x16 && len == kLoad + 2) {
+    if (_b[i + 2] == 0x16 && len == kLoad + 2 && _b[i] != kRadio) {
       out.fill(0);
       for (size_t k = 0; k < 16 * 11; k++)
         out[k / 11] = static_cast<uint16_t>(out[k / 11] | (_b[i + 3 + k / 8] >> (k % 8) & 1) << (k % 11));

@@ -342,7 +342,7 @@ static void test_pieces() { // what the flight controller says, out of the recei
     const auto take = [&](const std::array<uint8_t, 13> &b) { return p.take(b.data(), f); };
     CHECK(!take(answer(0, 0)) && !p.turned());                      // nothing has begun: it has nothing to say
     CHECK(!take(answer(2, 5)) && !p.turned());                      // not the first
-    CHECK(!take(answer(1, 0)) && p.turned());
+    CHECK(!take(answer(1, 0)) && p.turned() && !take(answer(1, 0)) && p.turned()); // the same once more: it has not heard yet
     const int most = full ? 31 : 63;
     p = Pieces(full);
     CHECK(!take(answer(1, 0)) && p.turned() && !take(answer(most, 0)) && !p.turned()); // both begin anew
@@ -353,8 +353,22 @@ static void test_pieces() { // what the flight controller says, out of the recei
     } else {
       CHECK(!take(answer(1, 0)) && !take(answer(2, 5)) && !p.turned() && !take(answer(2, 5)) && !p.turned() && take(answer(0, 10)) && p.turned() && f == ea);
       CHECK(!take(answer(0, 10)) && p.turned());
+      CHECK(!take(answer(1, 5)) && !p.turned() && !take(answer(1, 0)) && p.turned() && !take(answer(2, 5)) && take(answer(0, 10)) && f == ea); // it began anew
+      p = Pieces(full), take(answer(1, 0)), take(answer(2, 5)), take(answer(0, 10));
       CHECK(!take(answer(1, 0, true)) && p.turned());               // only how it hears us
       CHECK(!take(answer(1, 0)) && !take(answer(3, 10)) && !take(answer(0, 10))); // one is missing: no frame
+    }
+  }
+  for (const int kind : {0x14, 0x16, 0x17, 0x3A}) // (channels first of all: with a port that echoes they would come back as sticks)
+    CHECK(good({0xC8, 5, static_cast<uint8_t>(kind), 1, 2, 3}).empty());
+  CHECK(good({0x10, 5, 0x08, 1, 2, 3}).empty() && !good({0xC8, 5, 0x18, 1, 2, 3}).empty());
+  {
+    crsf::Parser in;
+    crsf::Channels c;
+    crsf::Frame f = crsf::channels_frame(crsf::at_rest());
+    for (const int from : {0xC8, 0xEE, 0xEA}) {
+      f[0] = static_cast<uint8_t>(from);
+      CHECK(in.feed(f.data(), f.size(), c) == (from != 0xEA));
     }
   }
   crsf::Flight is;
@@ -366,6 +380,18 @@ static void test_pieces() { // what the flight controller says, out of the recei
     crsf::Frame g = bad;
     CHECK(!crsf::for_radio(g));
   }
+}
+
+static void test_said() { // the page's words for it
+  using R = app::RadioClient;
+  R::Flight f;
+  CHECK(R::battery(f, 1000).text.empty() && R::mode(f, 1000).text.empty() && R::satellites(f, 1000).text.empty());
+  f.volts = 16.4, f.mah = 1250, f.battery_at = 1000, f.mode = "STABILIZE", f.mode_at = 1000, f.satellites = 130, f.gps_at = 1030;
+  CHECK(R::battery(f, 1019).text == "16.4V 1250mAh" && R::battery(f, 1019).news && !R::battery(f, 1021).news && !R::battery(f, 1021).text.empty() && R::battery(f, 1061).text.empty());
+  CHECK(R::mode(f, 1031).text == "STABILI" && !R::mode(f, 1031).news && R::satellites(f, 1031).text == "99 sat" && R::satellites(f, 1031).news); // (each for itself)
+  CHECK(R::mode(f, 1061).text.empty() && R::satellites(f, 1061).text == "99 sat");
+  f.gps_at = -1e9, f.volts = 100.8, f.mah = 22000;
+  CHECK(R::mode(f, 1001).text == "STABILIZE" && R::battery(f, 1001).text == "100.8V 22.0Ah");
 }
 
 static void test_ports() {
@@ -754,7 +780,7 @@ static void test_heard() {
 
 int main() {
   std::signal(SIGPIPE, SIG_IGN); // (as the app has it)
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_pieces(), test_ports(), test_keys(), test_ear(), test_app(), test_heard();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_pieces(), test_said(), test_ports(), test_keys(), test_ear(), test_app(), test_heard();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

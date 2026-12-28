@@ -267,7 +267,7 @@ def split(b):
     out = []
     while len(b) > 4: # (what the terminal gave back before the program had it comes first)
         f = b[:b[1] + 2]
-        if len(f) < 5 or len(f) != b[1] + 2 or crc(f[2:-1]) != f[-1]:
+        if b[0] not in (0xEA, 0xC8) or b[1] > 62 or len(f) < 5 or len(f) != b[1] + 2 or crc(f[2:-1]) != f[-1]:
             b = b[1:]
             continue
         b = b[len(f):]
@@ -336,13 +336,14 @@ FLIGHT = [crsf(0x08, bytes([0, 164, 0, 123, 0, 4, 226, 62])), crsf(0x21, b"ANGLE
           crsf(0x7A, bytes(range(58))), crsf(0x09, b"\1\2"), crsf(0x08, bytes([0, 158, 0, 99, 1, 0, 0, 7])), crsf(0x21, b"!DIS*\0")]
 
 
-def flight(rate, ratio, yes, no):
+def flight(rate, ratio, yes, no, **more):
     # what the flight controller says comes to the radio whole, once, and in its order, whatever answers are lost; and to nobody else
-    r = Radio(f"flight data at {rate} Hz, {no} of {yes + no} answers missing", ANSWER="93 -61 7 0 99 one", ANSWER_TURNS=f"{yes} {no}", ELRS_RATIO=str(ratio), FLIGHT=",".join(f.hex() for f in FLIGHT))
+    r = Radio(f"flight data at {rate} Hz, {no} of {yes + no} answers missing", ANSWER="93 -61 7 0 99 one", ANSWER_TURNS=f"{yes} {no}", ELRS_RATIO=str(ratio), FLIGHT=",".join(f.hex() for f in FLIGHT), **more)
     r.say(f"rate {rate}", "mode tx")
     r.feed(SAFE, 9)
     r.say("mode off")
     r.feed(SAFE, 0.8)
+    r.check(not r.lines("held"), f"{len(r.lines('held'))} times a packet could have gone out with the bit turned back")
     kinds = {f[2] for f in FLIGHT}
     got = [f for f in split(r.back) if f[2] in kinds]
     want = [b"\xea" + f[1:] for f in FLIGHT]
@@ -366,6 +367,55 @@ def flight_again(rate):
     kinds = {f[2] for f in FLIGHT}
     got = [f for f in split(r.back) if f[2] in kinds]
     r.check(got == [b"\xea" + f[1:] for f in FLIGHT] and len(r.lines("begin")) == 3, f"{len(got)} of {len(FLIGHT)} frames: {[f[:12].hex() for f in got]}")
+    r.end()
+
+
+def flight_other_size():
+    # the receiver begins anew when the packets have another size: so must this side. (The first frame has three pieces of 5 bytes: the bit is turned after it)
+    r = Radio("flight data, then packets of another size", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="8", FLIGHT=FLIGHT[0].hex() + ",|" + FLIGHT[1].hex() + "," + FLIGHT[2].hex())
+    for rate, secs in ((250, 2.2), (333, 7.5)):
+        r.say(f"rate {rate}", "mode tx")
+        r.feed(SAFE, secs)
+        r.say("mode off")
+        r.feed(SAFE, 0.8)
+    got = [f for f in split(r.back) if f[2] in (0x08, 0x21, 0x02)]
+    r.check(got == [b"\xea" + f[1:] for f in FLIGHT[:3]], f"{len(got)} of 3 frames: {[f[:12].hex() for f in got]}")
+    r.end()
+
+
+def echoed_sticks(rate):
+    # channels that say armed, from the far end, and a radio's port that gives back what it gets: they must not come in as sticks
+    armed = b"\xc8" + ARMED[1:]
+    r = Radio(f"channels from the far end, echoed, {rate} Hz", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="4", FLIGHT=",".join(f.hex() for f in [FLIGHT[3], armed, FLIGHT[3], armed, armed, FLIGHT[0]]))
+    r.say(f"rate {rate}", "mode tx")
+    end = time.monotonic() + 7
+    due = 0
+    while time.monotonic() < end:
+        if time.monotonic() > due:
+            os.write(r.usb, SAFE)
+            due = time.monotonic() + 0.1
+        time.sleep(0.0005)
+        try:
+            b = os.read(r.usb, 65536)
+            r.back += b
+            os.write(r.usb, b.replace(b"\xea\x18\x16", b"\xc8\x18\x16") if rate == 250 else b)
+        except BlockingIOError:
+            pass
+    got = [f[2] for f in split(r.back) if f[2] in (0x16, 0x21, 0x08)]
+    r.check(got == [0x21, 0x21, 0x08], f"the radio gets {[hex(x) for x in got]}")
+    r.check(len(r.air()) > 100 and not any(x for _, x in r.air()), "armed on the air")
+    r.end()
+
+
+def not_ours(name, least, **env):
+    # somebody else's bursts, however strong, are no reason to turn the gain down for a receiver that is read
+    r = Radio(f"gain and {name}", ANSWER="93 -61 7 0 99 one", **env)
+    r.say("rate 500", "mode tx")
+    r.feed(SAFE, 7)
+    r.say("mode off")
+    r.feed(SAFE, 0.8)
+    back = [a for _, a in r.lines("back") if a[0] != "none"]
+    r.check(len(back) > 15 and min(int(a[5]) for a in back) >= least, f"gain {[a[5] for a in back]}")
     r.end()
 
 
@@ -594,14 +644,25 @@ tests += [lambda a=a: hears(*a) for a in (
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
 tests += [lambda a=a: flight(*a) for a in ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 4, 5, 0), (333, 4, 1, 3))]
-tests += [deaf, loud] + [lambda q=q: flight_again(q) for q in (250, 333, 500)] + [lambda a=a: answers_missing(*a) for a in ((500, 5, 4), (250, 5, 4), (150, 5, 4), (500, 4, 8), (150, 4, 8))]
+tests += [deaf, loud, flight_other_size, lambda: not_ours("a short burst", 14, BURST="1700"), lambda: not_ours("somebody loud", 14, OTHER="1", ANSWER_TURNS="3 2", LOUD="-9")]
+tests += [lambda q=q: echoed_sticks(q) for q in (250, 500)] + [lambda a=a: flight(*a, HELD_AT="turn", HELD_UP="25") for a in ((250, 4, 5, 0), (500, 8, 5, 0), (333, 8, 5, 0))]
+tests += [lambda q=q: flight_again(q) for q in (250, 333, 500)] + [lambda a=a: answers_missing(*a) for a in ((500, 5, 4), (250, 5, 4), (150, 5, 4), (500, 4, 8), (150, 4, 8))]
 tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
 tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True), (333, 0, False), (100, 4, False), (333, 2, True))]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]
 tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]
 tests += [lambda q=q: held_up_between(q) for q in (250, 333, 500)]
 tests += [lambda q=q: newest(q) for q in (50, 100, 250, 333)]
-threads = [threading.Thread(target=f) for f in tests]
+# (they measure times: not more at once than a computer keeps up with)
+room = threading.Semaphore(32)
+
+
+def run(f):
+    with room:
+        f()
+
+
+threads = [threading.Thread(target=run, args=(f,)) for f in tests]
 for t in threads:
     t.start()
 for t in threads:

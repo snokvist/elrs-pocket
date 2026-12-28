@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "radio.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -95,6 +96,17 @@ void RadioClient::take(const std::string &l) {
     error = l; // (sudo's own words, or the script's)
   }
 }
+
+static RadioClient::Said said(const std::string &text, double age) { return age < 60 ? RadioClient::Said{text, age < 20} : RadioClient::Said{}; }
+
+RadioClient::Said RadioClient::battery(const Flight &f, double now) { // (14 characters have room)
+  char b[48];
+  if (std::snprintf(b, sizeof b, "%.1fV %dmAh", f.volts, f.mah) > 14)
+    std::snprintf(b, sizeof b, "%.1fV %.1fAh", f.volts, f.mah / 1e3);
+  return said(b, now - f.battery_at);
+}
+RadioClient::Said RadioClient::mode(const Flight &f, double now) { return said(f.mode.substr(0, satellites(f, now).text.empty() ? 14 : 7), now - f.mode_at); }
+RadioClient::Said RadioClient::satellites(const Flight &f, double now) { return said(std::to_string(std::min(f.satellites, 99)) + " sat", now - f.gps_at); }
 
 void RadioClient::update() {
   now = now_s();

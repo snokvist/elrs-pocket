@@ -69,10 +69,10 @@ The chip turns from sending to receiving in 0.15 ms and back in 0.17 ms.
   us, or its telemetry is off ("Force telemetry OFF" in its settings).
 - The radio, at the port the sticks come from, gets link statistics as from a module (CRSF 0x14), four a second, only while answers come in. The power, and the
   signal-to-noise ratio of the way back, are not known: 0. Not tried with a real radio.
-- **What the flight controller says** (battery, GPS, flight mode, vario, anything in CRSF) goes to the same radio as it came, one frame at a time, once it is whole and
-  its checksum is right. The page shows the voltage and the mAh used, the flight mode and the number of satellites: grey after 20 s without news, gone after 60.
-- It is slow, as with a module at these ratios: a frame each 0.8 s at 100 and 333 Hz, 1.3 to 2.2 s at the others. The first one can take 10 s at 250 and 500 Hz when the app
-  has just been started: the receiver still waits for an answer to what it said last.
+- **What the flight controller says** (battery, GPS, flight mode, vario ..) goes to the same radio as it came, one CRSF frame at a time, once it is whole and
+  its checksum is right. Not channels, link statistics or timing: those are never taken from the air. The page shows the voltage and the mAh used, the flight mode and the number of satellites: grey after 20 s without news, gone after 60.
+- It is slow, as with a module at these ratios: a frame each 0.8 s at 100 and 333 Hz, 1.3 to 2.2 s at the others; long ones (60 bytes) up to 8 s. When the
+  app has just been started, the first one can take 10 to 16 s: the receiver still waits for an answer to what it said last.
 - The packet right after an answer can have sticks that are one packet older.
 
 ## Delay

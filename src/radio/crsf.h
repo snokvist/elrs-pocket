@@ -36,7 +36,8 @@ Frame link_frame(const Both &l);
 // came early_s before its time (negative: late)
 Frame timing_frame(double period_s, double early_s);
 
-// A frame as it came over the air, from the receiver's flight controller: with what may follow it cut off, and addressed to the radio. False: it is none, or damaged
+// A frame as it came over the air, from the receiver's flight controller: with what may follow it cut off, and addressed to the radio. False: it is none, damaged,
+// or not for a radio: channels above all (a receiver with one wire hears its own), and what only a module says, link statistics and timing
 bool for_radio(Frame &f);
 // What the page shows of these
 struct Flight {
@@ -48,7 +49,7 @@ struct Flight {
 enum class About { Battery, Gps, Mode, Other };
 About about(const Frame &f, Flight &out); // which of out's it has changed
 
-// Bytes as they come, to the channels in them. Bad checksums and other frames are skipped.
+// Bytes as they come, to the channels in them. Bad checksums and other frames are skipped, and what is addressed to a radio: that is an echo of ours.
 class Parser {
 public:
   bool feed(const uint8_t *b, size_t n, Channels &out); // true: out is the newest of them
