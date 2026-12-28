@@ -4,7 +4,7 @@
 //   elrs-radio [--usb TTY] [--uart TTY] [--dry]
 //   in, lines:  "phrase TEXT"   first of all
 //               "mode off|rx|tx"
-//               "source keys|usb|uart", "stages 1|2|4|8", "rate 50|100|150|250|333|500"   the transmitter's; they count from the next "mode tx" on
+//               "source keys|usb|uart", "stages 1|2|4|8", "rate 50|100|150|250|333|500", "answers on|off"   the transmitter's; they count from the next "mode tx" on
 //               "keys CH1 CH2 CH3 CH4 AUX"   0..1023 each; AUX: bit 0 AUX1 .. bit 7 AUX8. At least 3 a second, or it stops sending
 //               "uart off|BAUD"
 //               the end of the input is the end of the program
@@ -13,6 +13,8 @@
 //               "link RATE QUALITY READ SENT TLM CLOCK_PPM GAIN DBM CFO_KHZ CHANNEL"   twice a second while locked
 //               "ch CH1 .. CH12"   25 a second: the channels (CRSF's numbers) that came in, or go out
 //               "tx SECONDS EMPTY TEMP"   twice a second; "done SLOTS SENT EMPTY LATE TEMP_MOST NEWEST" after each time on the air
+//               "back QUALITY DBM SNR DOWN_QUALITY DOWN_DBM GAIN READ OF" 4 a second while the receiver's answers come in (the first three are
+//               what it says about us), "back none" when they do not; nothing when none are asked for
 //               "ports ..." (ports.h), "error TEXT" (the mode is off then)
 // The channels also go out of both serial ports as CRSF: at once, and only as long as packets come in.
 // Everything between a serial port and the air runs before all other programs, and waits for nothing but the packet's own time.
@@ -25,6 +27,7 @@
 #include <cstdio>
 #include <deque>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -64,6 +67,7 @@ struct Orders { // what the app has said last
   int stages = 2, rate = 50;
   crsf::Channels keys = crsf::at_rest();
   double keys_at = -1e9;
+  bool answers = true;
 } g_orders;
 
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
@@ -265,14 +269,131 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   rx.stop(); // (the reader's last read ends by itself then)
 }
 
+// What the receiver answers, from the samples of the slots left out for it. One thread takes them from the chip, one reads them
+class Answers {
+public:
+  struct Now {
+    bool there = false; // the receiver hears us: an answer came within kLost
+    crsf::Both link;
+    int gain = 14;
+    unsigned read = 0, of = 0;
+  };
+  static constexpr double kLost = 2.5; // s, as ExpressLRS's modules have it
+  Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m) : _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
+  ~Answers() {
+    {
+      std::lock_guard<std::mutex> l(_mx);
+      _stop = true;
+    }
+    _cv.notify_one(), _take.join(), _work.join();
+  }
+  Now now() {
+    std::lock_guard<std::mutex> l(_mx);
+    _now.there = now_s() - _at < kLost;
+    return _now;
+  }
+  static int listen_us(const Mode &m) { return static_cast<int>(1e6 * m.burst_s()) + 400; }
+
+private:
+  static constexpr double kFs = wsdr::Cyw43Rx::kFs;
+  const size_t _bytes;
+  const Mode &_m;
+  const uint16_t _seed, _seed16;
+  std::atomic<bool> _stop{false};
+  std::mutex _mx;
+  std::condition_variable _cv;
+  std::deque<std::vector<int8_t>> _q;
+  Now _now;
+  double _at = -1e9; // of the last answer
+  std::thread _take, _work; // (last: they use the others)
+
+  void take(wsdr::Cyw43Tx &tx) {
+    before_others(kSamples);
+    try {
+      const size_t whole = (_bytes + tx.kBlock - 1) / tx.kBlock * tx.kBlock;
+      while (!_stop) {
+        std::vector<int8_t> b(whole);
+        size_t have = 0;
+        while (have < whole && !_stop)
+          have += tx.heard(b.data() + have, std::min(tx.kBlock, whole - have)); // (no more at a time: a packet may be waiting for the same bus)
+        if (have < whole)
+          break;
+        std::lock_guard<std::mutex> l(_mx);
+        _q.push_back(std::move(b));
+        if (_q.size() > 3) // (this CPU does not keep up)
+          _q.pop_front();
+        _cv.notify_one();
+      }
+    } catch (const std::exception &e) { // (it goes on sending: only without answers)
+      std::fprintf(stderr, "answers: %s\n", e.what());
+    }
+  }
+  bool read(Demod &demod, std::vector<std::complex<float>> &x, const std::vector<int8_t> &b, float &dbfs, crsf::Both &link, bool &says) {
+    const size_t n = _bytes / 2;
+    for (size_t i = 0; i < n; i++)
+      x[i] = {static_cast<float>(b[2 * i]) / 128, static_cast<float>(b[2 * i + 1]) / 128};
+    Demod::Info info;
+    std::vector<int> syms;
+    uint8_t y[kFullBytes] = {0};
+    int fixed = 0;
+    const bool full = _m.bytes == kFullBytes;
+    if (!demod.run(x.data(), x.size(), 0.4e6, syms, &info, static_cast<size_t>((0.5e-3 + (_m.preamble + 4.25) * _m.symbol_s()) * kFs)) || !bytes_from_symbols(syms.data(), _m, y, &fixed))
+      return false;
+    if (full ? crc16(y, 11, _seed16) != (y[11] | y[12] << 8) : seed_of(y) != _seed)
+      return false;
+    float sum = 0;
+    const size_t from = static_cast<size_t>(std::max(0.0, info.first_sample)), to = std::min(n, from + static_cast<size_t>(_m.burst_s() * kFs));
+    for (size_t i = from; i < to; i++)
+      sum += std::norm(x[i]);
+    dbfs = 10 * std::log10(sum / static_cast<float>(std::max<size_t>(1, to - from)) + 1e-12f);
+    says = link_of(y, full, link);
+    return (y[0] & 3) == kTelemetry;
+  }
+  void work() {
+    before_others(kDecode);
+    Demod demod(_m, kFs);
+    // The end of an answer can lie after what was heard: some 0.02 ms of the last symbol, which it is read without. But the decoder wants the whole length there
+    std::vector<std::complex<float>> x(_bytes / 2 + static_cast<size_t>(0.3e-3 * kFs));
+    Gain gain;
+    std::deque<bool> last; // the last 25: read?
+    for (;;) {
+      std::vector<int8_t> b;
+      {
+        std::unique_lock<std::mutex> l(_mx);
+        _cv.wait(l, [this] { return _stop || !_q.empty(); });
+        if (_stop)
+          return;
+        b = std::move(_q.front()), _q.pop_front();
+      }
+      crsf::Both link;
+      Follower::Slot s;
+      bool says = false;
+      s.ok = read(demod, x, b, s.dbfs, link, says);
+      const double t = now_s();
+      std::lock_guard<std::mutex> l(_mx);
+      last.push_back(s.ok);
+      if (last.size() > 25)
+        last.pop_front();
+      if (s.ok)
+        _at = t, _now.read++, _now.link.down_dbm = static_cast<int>(s.dbfs) - 3 * (gain.step - 14) - 36; // (as in receive())
+      _now.of++;
+      if (says)
+        link.down_dbm = _now.link.down_dbm, _now.link = link;
+      _now.link.down_quality = static_cast<int>(100 * std::count(last.begin(), last.end(), true) / static_cast<long>(last.size()));
+      if (t - _at < kLost ? gain.slot(s) : gain.searching(t))
+        _now.gain = gain.step;
+    }
+  }
+};
+
 void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &since) {
   constexpr double kFresh = 0.5;   // seconds an input may be silent
   std::string source;
-  int rate = 50;
+  int rate = 50, ratio = 0; // ratio: one slot in so many is the receiver's
   wsdr::Cyw43TxConfig cfg;
   {
     std::lock_guard<std::mutex> l(g_orders.m);
-    source = g_orders.source, cfg.stages = g_orders.stages, rate = g_orders.rate;
+    source = g_orders.source, cfg.stages = g_orders.stages, rate = g_orders.rate, ratio = g_orders.answers ? usual_ratio(rate) : 0;
   }
   const int port = source == "usb" ? Ports::Usb : source == "uart" ? Ports::Uart : -1;
   const auto sticks = [&](crsf::Channels &c) {
@@ -282,7 +403,14 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
     c = g_orders.keys;
     return now_s() - g_orders.keys_at < kFresh;
   };
-  Packer pack(phrase, rate);
+  if (const char *e = std::getenv("ELRS_RATIO"); e && ratio) // (for tests)
+    ratio = std::atoi(e);
+  Packer pack(phrase, rate, ratio);
+  if (ratio) {
+    for (const int f : pack.los())
+      cfg.listen_mhz.push_back(f + 2); // (a channel's centre is 0.4 above, as in receive())
+    cfg.listen_us = Answers::listen_us(pack.mode());
+  }
   cfg.los_mhz = pack.los(), cfg.dry = g_dry, cfg.go_on = [turn] { return on(Doing::Tx, turn); };
   Packer::tones(cfg.tones, cfg.picks);
   const double slot = pack.mode().slot_us * 1e-6;
@@ -340,8 +468,15 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
     const bool all = on(Doing::Tx, turn) && !st.ended; // (else nothing but the announcement has been sent, and that is the end of it)
     if (all)
       tx.change(pack.head(), pack.mode().slot_us), st = tx.status(), std::puts("state sending");
-    unsigned queued = st.slot + 1, last = 0;
-    double told = 0, shown = 0, timed = 0;
+    std::unique_ptr<Answers> answers;
+    if (all && ratio)
+      answers = std::make_unique<Answers>(tx, uid_of_phrase(phrase), pack.mode());
+    int gain = cfg.gain;
+    // A receiver that has just been told to come here needs a moment for it, and is not to miss the first packets: they are on the channel it waits on
+    const unsigned first = st.slot + 1 + static_cast<unsigned>(std::ceil(0.05 / slot));
+    bool begins = true;
+    unsigned queued = first, last = 0;
+    double told = 0, shown = 0, timed = 0, linked = 0;
     bool safe = false; // sticks with AUX1 low have been seen since it began, and since the last silence: only then they count
     bool armed = false; // what is in store on the chip says so
     // Then it says disarmed for a tenth of a second whatever AUX1 does: a receiver must have heard that before it hears armed. (The first packet
@@ -350,7 +485,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
     unsigned calm = 0;
     std::vector<wsdr::Cyw43TxPacket> store;
     // Each time round is one packet: at the last moment before it goes out, the newest sticks there are
-    for (unsigned k = st.slot + 1; all && !st.ended; k++) { // (ended: there is no next packet, and no time for it to wait for)
+    for (unsigned k = first; all && !st.ended; k++) { // (ended: there is no next packet, and no time for it to wait for)
       for (const double t = now_s(); tx.last_moment(k) < t;) // (held up, or just begun: these have gone out as they were in store)
         k++;
       sleep_until(tx.last_moment(k));
@@ -372,7 +507,9 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         c = crsf::at_rest(), there = true;
       if (there) { // no sticks: nothing more is handed over, and after a second the chip ends it
         const bool low = c[4] <= crsf::kMid, stored = k < queued;
-        if (stored) // (disarmed: what is in store still says armed, and must not go out after this one should this program be held up now)
+        if (begins)
+          pack.begin(k), begins = false;
+        if (stored && !pack.answer(k)) // (disarmed: what is in store still says armed, and must not go out after this one should this program be held up now)
           pack.packet(k, c, bytes, p), tx.newest(k, p, low && armed);
         armed = !low;
         ports.send(crsf::channels_frame(c), port); // (not to where they come from: an echo there would keep them alive for ever)
@@ -380,7 +517,10 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         const unsigned from = k + stored;
         store.clear();
         for (unsigned n = from; n <= k + kAhead && (!last || n < last); n++)
-          pack.packet(n, c, bytes, p), store.push_back(p);
+          if (pack.answer(n))
+            store.push_back(tx.listen(pack.place(n)));
+          else
+            pack.packet(n, c, bytes, p), store.push_back(p);
         tx.packets(from, store), queued = std::max(queued, from + static_cast<unsigned>(store.size()));
       }
       st = tx.status();
@@ -391,12 +531,25 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
       if (there && tick - shown > 0.035)
         say_channels(c), shown = tick;
       if (tick - told > 0.5)
-        std::printf("tx %.0f %d %d\n", tick - since, there ? 0 : 1, st.temp), told = tick;
+        std::printf("tx %.0f %d %d\n", tick - since, there ? 0 : 1, st.temp);
+      if (answers && tick - linked > 0.24) { // (as often as ExpressLRS's modules say it)
+        const auto a = answers->now();
+        if (a.gain != gain)
+          tx.set_gain(gain = a.gain);
+        auto link = a.link;
+        link.rate_hz = rate, linked = tick;
+        if (a.there)
+          ports.send(crsf::link_frame(link));
+        a.there ? std::printf("back %d %d %d %d %d %d %u %u\n", link.quality, link.dbm1, link.snr, link.down_quality, link.down_dbm, a.gain, a.read, a.of) : std::puts("back none");
+      }
+      if (tick - told > 0.5)
+        told = tick;
     }
+    answers.reset();
     const auto r = tx.stop();
     std::printf("done %u %u %u %u %d %u\n", r.slots, r.sent, r.empty, r.late, r.temp_most, r.newest);
     if (std::getenv("ELRS_TIMES"))
-      std::fprintf(stderr, "times: a retune %.0f us, a packet %.0f, on %.0f, off %.0f; to spare %.2f ms; left out %u, status %x\n", r.tune_us, r.make_us, r.on_us, r.off_us, r.spare_ms, r.untuned, r.status);
+      std::fprintf(stderr, "times: a retune %.0f us, a packet %.0f, on %.0f, off %.0f; to spare %.2f ms; left out %u, status %x; until it hears %.0f us, back %.0f\n", r.tune_us, r.make_us, r.on_us, r.off_us, r.spare_ms, r.untuned, r.status, r.hear_us, r.back_us);
     using R = wsdr::Cyw43Tx::Report;
     if (r.why == R::Hot || r.why == R::NoSensor || r.why == R::Other || r.faults) {
       give_up(turn);
@@ -430,6 +583,8 @@ void order(const std::string &l, Ports &ports) {
     std::lock_guard<std::mutex> g(g_orders.m);
     if (what == "source" && (v == "keys" || v == "usb" || v == "uart"))
       g_orders.source = v;
+    else if (what == "answers")
+      g_orders.answers = v != "off";
     else if (const int n = std::atoi(v.c_str()); what == "stages" && (n == 1 || n == 2 || n == 4 || n == 8))
       g_orders.stages = n;
     else if (what == "rate" && std::find(std::begin(kRates), std::end(kRates), n) != std::end(kRates))

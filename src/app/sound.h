@@ -21,16 +21,18 @@ public:
     std::string state;           // the radio program's
     bool error = false;
     bool sticks = false, aux1 = false; // channels are there; the fifth of them
-    int quality = 0;             // of the link, %, while receiving
+    bool hears = false;          // while sending: the receiver answers
+    int quality = 0;             // of the link, %: the radio's here, or ours as the receiver has it
   };
   std::vector<Sound> step(const Now &n, double dt);
 
 private:
   Now _was;
-  bool _first = true, _lost = false; // _lost: there was a link on this page
+  bool _first = true, _lost = false; // _lost: there was a link on this page (TRANSMIT: since it is on the air), and it went
   bool _armed = false, _new = true;  // the last word about it; no channels yet since the link is there
   enum class Why { None, NoSticks, Switch } _why = Why::None, _said = Why::None; // it waits, told to send
   double _in = 0, _low = 0, _since = 0; // seconds in this state; since it said "low"; that it waits for the same
+  double _up = 0;                    // since there is a link
 };
 
 std::string word(Sound s);         // the file with what EdgeTX says, or ""

@@ -27,6 +27,10 @@ public:
   struct {
     int seconds = 0, silent = 0, temp = 0;
   } tx;
+  struct { // while sending: what the receiver answers
+    bool there = false; // it hears us
+    int quality = 0, dbm = 0, snr = 0, down_quality = 0, down_dbm = 0;
+  } back;
   std::string usb = "none", uart = "off"; // ports.h
   bool usb_in = false, uart_in = false;
 

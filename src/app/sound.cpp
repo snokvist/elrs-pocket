@@ -19,20 +19,26 @@ std::vector<Sound> Ear::step(const Now &n, double dt) {
   std::vector<Sound> out;
   const std::string was = _was.state;
   const bool same = !_first && n.rx == _was.rx; // (another page: begins anew, and silently)
-  const auto live = [](const Now &x) { return x.state == (x.rx ? "locked" : "sending"); };
+  const auto live = [](const Now &x) { return x.state == (x.rx ? "locked" : "sending"); }; // channels come in, or go out
+  const auto linked = [&](const Now &x) { return live(x) && (x.rx || x.hears); };
   if (!same)
     _lost = _armed = false;
   _in = same && n.state == was ? _in + dt : 0, _low += dt;
   if (same && n.error && !_was.error)
     out.push_back(Sound::Error);
-  if (same && live(n) && !live(_was))
-    out.push_back(!n.rx ? Sound::Begin : _lost ? Sound::Recovered : Sound::Connected);
+  if (same && !n.rx && live(n) && !live(_was))
+    out.push_back(Sound::Begin), _lost = false;
+  if (same && linked(n) && !linked(_was))
+    out.push_back(_lost ? Sound::Recovered : Sound::Connected);
+  _up = same && linked(n) && linked(_was) ? _up + dt : 0;
   if (same && live(_was) && !live(n) && !n.error) {
     if (n.rx && n.state != "off")
       out.push_back(Sound::Lost), _lost = true;
     else if (!n.rx && n.state == "off")
       out.push_back(Sound::End), _armed = false; // (its last packets say so)
   }
+  if (same && !n.rx && live(n) && linked(_was) && !linked(n))
+    out.push_back(Sound::Lost), _lost = true;
   if (!live(n)) {
     _new = true;
   } else if (n.sticks) {
@@ -47,7 +53,7 @@ std::vector<Sound> Ear::step(const Now &n, double dt) {
     _said = why;
   if (why != Why::None && why != _said && _since > 0.4)
     out.push_back(why == Why::Switch ? Sound::Switch : Sound::NoSticks), _said = why;
-  if (n.rx && live(n) && _in > 2 && n.quality < 70 && _low > (n.quality < 50 ? 5 : 10)) // (at first it is not known yet)
+  if (_up > 2 && n.quality < 70 && _low > (n.quality < 50 ? 5 : 10)) // (at first it is not known yet)
     out.push_back(n.quality < 50 ? Sound::Critical : Sound::Low), _low = 0;
   _was = n, _first = false;
   return out;

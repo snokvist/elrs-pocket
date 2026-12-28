@@ -63,6 +63,8 @@ void RadioClient::take(const std::string &l) {
     // ("starting": what ends its wait, AUX1 low, it does not say. The channels from before it would be taken for those that are sent)
     if (state != was && (state == "off" || state == "searching" || state == "waiting" || state == "starting"))
       sticks = false;
+    if (state != "sending")
+      back = {};
   } else if (l.rfind("error ", 0) == 0) {
     error = l.substr(6);
   } else if (l.rfind("wifi ", 0) == 0) { // (the script's last line: what went wrong before it stays)
@@ -74,6 +76,8 @@ void RadioClient::take(const std::string &l) {
     std::sscanf(s, "link %d %d %llu %llu %d %lf %d %lf %lf %d", &link.rate, &link.quality, &link.read, &link.sent, &link.tlm, &link.ppm, &link.gain, &link.dbm, &link.cfo, &link.channel);
   } else if (l.rfind("tx ", 0) == 0) {
     std::sscanf(s, "tx %d %d %d", &tx.seconds, &tx.silent, &tx.temp);
+  } else if (l.rfind("back ", 0) == 0) {
+    back.there = std::sscanf(s, "back %d %d %d %d %d", &back.quality, &back.dbm, &back.snr, &back.down_quality, &back.down_dbm) == 5;
   } else if (l.rfind("ports ", 0) == 0) {
     char a[16] = "", b[16] = "";
     int x = 0, y = 0;

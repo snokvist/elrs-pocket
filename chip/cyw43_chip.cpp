@@ -86,6 +86,24 @@ std::array<uint16_t, 48> tune_values(const Table &t, int f) {
 }
 } // namespace
 
+int Cyw43Chip::open_ring(uint32_t at, uint32_t bytes, uint32_t written) {
+  const int f = ::open((_dir + "/wsdr_ring").c_str(), O_RDWR | O_CLOEXEC);
+  const uint32_t ring[3] = {at, bytes, written};
+  if (f < 0 || ::write(f, ring, sizeof ring) != sizeof ring) {
+    const std::string why = std::strerror(errno);
+    if (f >= 0)
+      ::close(f);
+    throw std::runtime_error("wsdr_ring: " + why);
+  }
+  return f;
+}
+uint32_t Cyw43Chip::gain_word(int step) {
+  // The chip's gain table (ROM 0x8902b0, 0x8903e0, as cyw43-fun lists it): switch, LNA1, LNA2, gm, TIA, digital; 4 bits each
+  static constexpr uint32_t kGains[33] = {0x182000, 0x182001, 0x182011, 0x182021, 0x182031, 0x182041, 0x182051, 0x182061, 0x182151, 0x82151, 0x82161,
+                                   0x83151,  0x83161,  0x84151,  0x84161,  0x85151,  0x85161,  0x55151,  0x55161,  0x05151, 0x05161, 0x05351,
+                                   0x05361,  0x05362,  0x05363,  0x05364,  0x05374,  0x05384,  0x05394,  0x053a4,  0x053a5, 0x053a6, 0x053a7};
+  return kGains[std::clamp(step, 0, 32)];
+}
 double Cyw43Chip::now() { return now_s(); }
 std::array<uint16_t, 48> Cyw43Chip::tune(int f) {
   static const Table table = channel_table();

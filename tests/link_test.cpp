@@ -53,9 +53,13 @@ static void test_crsf() {
   CHECK(got == 1 && c == d);
   const std::vector<std::pair<int, int>> rates = {{50, 2}, {100, 4}, {150, 5}, {250, 7}, {333, 8}, {500, 9}}; // ExpressLRS's numbers
   for (const auto &[hz, number] : rates)
-    CHECK(crsf::link_frame({-87, 99, hz})[8] == number);
-  const auto l = crsf::link_frame({-87, 99, 50});
+    CHECK(crsf::link_frame(crsf::Link{-87, 99, hz})[8] == number);
+  const auto l = crsf::link_frame(crsf::Link{-87, 99, 50});
   CHECK(l.size() == 14 && l[2] == 0x14 && l[3] == 87 && l[5] == 99 && l[8] == 2);
+  crsf::Both both;
+  both.dbm1 = -74, both.dbm2 = -80, both.quality = 98, both.snr = -6, both.antenna = 1, both.rate_hz = 333, both.down_dbm = -91, both.down_quality = 96;
+  const auto m = crsf::link_frame(both);
+  CHECK((m.size() == 14 && std::vector<uint8_t>(m.begin() + 2, m.end() - 1) == std::vector<uint8_t>{0x14, 74, 80, 98, 250, 1, 8, 0, 91, 96, 0}));
 }
 
 static void test_packets() {
@@ -440,8 +444,19 @@ static void test_ear() { // what is heard, and that nothing is said twice, or th
   CHECK((for_s(1) == List{Sound::Begin, Sound::Armed}));
   n.aux1 = false;
   CHECK(for_s(0.2) == List{Sound::Disarmed});
-  n.state = "off";
+  n.hears = true, n.quality = 100; // the receiver answers, goes, and comes again
+  CHECK(for_s(3) == List{Sound::Connected});
+  n.quality = 60;
+  CHECK((for_s(15) == List{Sound::Low, Sound::Low}));
+  n.hears = false, n.quality = 0;
+  CHECK(for_s(9) == List{Sound::Lost});
+  n.hears = true, n.quality = 100;
+  CHECK(for_s(3) == List{Sound::Recovered});
+  n.state = "off", n.hears = false;
   CHECK(for_s(2) == List{Sound::End});
+  n.state = "sending", for_s(1), n.hears = true;
+  CHECK(for_s(3) == List{Sound::Connected}); // (another time on the air)
+  n.state = "off", n.hears = false, for_s(2);
   n.state = "sending", for_s(1);
   n.state = "off", n.error = true;
   CHECK(for_s(5) == List{Sound::Error});
@@ -488,17 +503,24 @@ static void test_app() {
     app::App a(d + "/radio", d, d);
     app::Input in;
     a.begin();
-    CHECK(wait(a, in, "phrase one\nuart off\nsource usb\nstages 4\nrate 50\nmode rx\n"));
+    CHECK(wait(a, in, "phrase one\nuart off\nsource usb\nstages 4\nrate 50\nanswers on\nmode rx\n"));
     key(a, KEY_R); // (nothing to choose while receiving)
     key(a, KEY_TAB);
     CHECK(wait(a, in, "mode rx\nmode off\n"));
     for (const int rate : {100, 150, 250, 333, 500, 50, 100, 150, 250}) {
       key(a, KEY_R);
-      CHECK(wait(a, in, "rate " + std::to_string(rate) + "\n"));
+      CHECK(wait(a, in, "rate " + std::to_string(rate) + "\nanswers on\n"));
       app::Settings s;
       s.load();
       CHECK(s.rate == rate);
     }
+    key(a, KEY_T);
+    CHECK(wait(a, in, "answers off\n"));
+    app::Settings kept;
+    kept.load();
+    CHECK(!kept.answers);
+    key(a, KEY_T);
+    CHECK(wait(a, in, "answers on\n"));
     a.draw(c);
     key(a, KEY_ENTER);
     CHECK(wait(a, in, "mode tx\n"));

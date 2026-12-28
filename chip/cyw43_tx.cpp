@@ -7,13 +7,17 @@
 #include <stdexcept>
 #include <thread>
 
+#include <cerrno>
+#include <cstring>
+#include <unistd.h>
+
 #include "cyw43_fw.h"
 #include "cyw43_tx_fw.h"
 
 namespace wsdr {
 namespace {
 // The chip's memory while it sends (tx/tx.c)
-constexpr uint32_t kPsm = 0x22000, kCtl = 0x25000, kCode = 0x26000, kHook = 0x27000, kMbox = 0x27800, kLib = 0x28000, kPick = 0x30000, kPkt = 0x23000, kHead = 0x32000, kFreq = 0x37000;
+constexpr uint32_t kPsm = 0x22000, kCtl = 0x25000, kCode = 0x26000, kHook = 0x27700, kMbox = 0x27800, kLib = 0x28000, kPick = 0x30000, kPkt = 0x23000, kHead = 0x32000, kFreq = 0x37000, kDdc = 0x3b000, kHeard = 0x40000, kHeardBytes = 0x20000;
 constexpr uint32_t kMacReset = 0x18101800; // bit 0: the MAC is in reset, which the firmware does to it after some seconds without work
 constexpr double kMhz = 163.2;
 // What cancels the carrier's rest and the image best on the one board measured; the same all over the band
@@ -30,6 +34,8 @@ Cyw43Tx::~Cyw43Tx() {
       stop();
   } catch (const std::exception &) {
   }
+  if (_ring >= 0)
+    ::close(_ring);
 }
 
 bool Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first) {
@@ -80,15 +86,26 @@ bool Cyw43Tx::begin(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &fi
   put(kCode, fw::tx, sizeof fw::tx);
   put(kPsm, fw::seq, sizeof fw::seq);
   put(kFreq, freq.data(), 2 * freq.size());
+  if (!c.listen_mhz.empty()) {
+    freq.clear();
+    for (const int f : c.listen_mhz) {
+      const auto v = tune(f - 5);
+      freq.insert(freq.end(), v.begin(), v.end());
+    }
+    put(kFreq + 96 * 80, freq.data(), 2 * freq.size());
+    put(kDdc, fw::ddc, sizeof fw::ddc);
+  }
   put(kLib, c.tones.data(), 4 * c.tones.size());
   put(kPick, c.picks.data(), c.picks.size());
-  uint32_t ctl[40] = {0};
+  uint32_t ctl[48] = {0};
   ctl[1] = fw::seq_bytes, ctl[2] = 62, ctl[3] = static_cast<uint32_t>(std::lround(c.slot_us * kMhz)), ctl[4] = 22;
   ctl[6] = (((1u << c.stages) - 1) << 8 | 0x0F) << 16 | 0x7F18;
   ctl[15] = c.dry, ctl[16] = static_cast<uint32_t>(c.hot);
   ctl[25] = 1u << 31 | (kCarrierI & 255) << 8 | (kCarrierQ & 255);
   ctl[26] = 1u << 31 | (kIqA & 1023) | (kIqB & 1023) << 16;
   ctl[29] = static_cast<uint32_t>(first.size());
+  _listen_bytes = static_cast<size_t>(c.listen_us * 10 / 256 * 256);
+  ctl[41] = static_cast<uint32_t>(_listen_bytes / 4), ctl[47] = static_cast<uint32_t>((_listen_bytes + kBlock - 1) / kBlock * kBlock), ctl[42] = gain_word(c.gain), ctl[43] = fw::ddc_bytes;
   put(kHead, c.head.data(), sizeof c.head);
   for (unsigned k = 0; k < kRing; k++)
     k < first.size() ? put(place(k), first[k].data(), sizeof first[k]) : put(place(k), &kNone, sizeof kNone);
@@ -196,6 +213,21 @@ void Cyw43Tx::newest(unsigned k, const Cyw43TxPacket &p, bool alone) {
   ops(o);
 }
 
+void Cyw43Tx::set_gain(int gain) { ops({{kWrite32, kCtl + 4 * 42, gain_word(gain)}}); }
+
+Cyw43TxPacket Cyw43Tx::listen(int place_of) { return {0x80000000u | static_cast<uint32_t>(place_of)}; }
+
+size_t Cyw43Tx::heard(int8_t *iq, size_t n) {
+  if (_ring < 0)
+    _ring = open_ring(kHeard, kHeardBytes, kCtl + 4 * 40);
+  const ssize_t r = ::read(_ring, iq, n);
+  if (r < 0 && errno == EAGAIN)
+    return 0;
+  if (r < 0)
+    throw std::runtime_error(std::string("wsdr_ring: ") + std::strerror(errno));
+  return static_cast<size_t>(r);
+}
+
 Cyw43Tx::Report Cyw43Tx::stop() {
   _running = false;
   ops({{kWrite32, kCtl + 4 * 31, 1}});
@@ -204,13 +236,14 @@ Cyw43Tx::Report Cyw43Tx::stop() {
       ops({{kWrite16, 0x18001492, 0}}); // the player off by hand; the chip's own watchdog does the rest
       throw std::runtime_error("the program on the chip does not end");
     }
-  uint32_t v[40];
+  uint32_t v[48];
   std::vector<Op> o;
-  for (uint32_t i = 0; i < 40; i++)
+  for (uint32_t i = 0; i < 48; i++)
     o.push_back({kRead32, kCtl + 4 * i, 1});
-  ops(o, v, 40);
+  ops(o, v, 48);
   Report r;
-  r.status = v[7], r.sent = v[8], r.faults = v[9] + v[11] + v[21], r.untuned = v[28], r.late = v[30], r.empty = v[32], r.slots = v[33];
+  r.status = v[7], r.sent = v[8], r.faults = v[9] + v[11] + v[21] + v[44], r.untuned = v[28], r.late = v[30], r.empty = v[32], r.slots = v[33];
+  r.hear_us = v[45] / kMhz, r.back_us = v[46] / kMhz;
   r.newest = v[36], r.tune_us = v[37] / kMhz, r.make_us = v[38] / kMhz, r.off_us = v[39] / kMhz, r.on_us = v[27] / kMhz;
   r.spare_ms = v[34] / kMhz / 1000, r.temp_most = static_cast<int>(v[18]), r.temp_before = static_cast<int>(v[19]);
   r.why = r.status == 4 ? Report::Told : r.status == 0x400 ? Report::NoHost : r.status != 0x500 ? Report::Other : v[17] == 999 ? Report::NoSensor : Report::Hot;

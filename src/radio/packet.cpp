@@ -99,14 +99,26 @@ bool Unpacker::full(const uint8_t *b, bool sixteen, Channels &out) {
   return _known >> 8 == 3 ? _heard >= kBoth : !sixteen && _heard >= kFirst;
 }
 
-Packer::Packer(const std::string &phrase, int rate_hz) : _m(the_mode(rate_hz)), _uid(uid_of_phrase(phrase)), _seed(link_seed(_uid)), _seq(hop_sequence(_uid)) {
+int usual_ratio(int rate_hz) { return rate_hz > 250 ? 128 : rate_hz == 250 ? 64 : rate_hz >= 100 ? 32 : 16; }
+
+bool link_of(const uint8_t *b, bool full, Both &out) {
+  uint8_t z[kBytes];
+  if (full)
+    from_full(b, z), b = z; // (as one of 8 bytes has it)
+  if ((b[0] & 3) != kTelemetry || (b[1] & 3) != 1)
+    return false;
+  out.dbm1 = -(b[2] & 127), out.antenna = b[2] >> 7, out.dbm2 = -(b[3] & 127), out.quality = b[4] & 127, out.snr = static_cast<int8_t>(b[5]) / 4;
+  return true;
+}
+
+Packer::Packer(const std::string &phrase, int rate_hz, int ratio) : _m(the_mode(rate_hz)), _ratio(ratio), _uid(uid_of_phrase(phrase)), _seed(link_seed(_uid)), _seq(hop_sequence(_uid)) {
   for (const uint8_t ch : _seq)
     if (!_los.count(ch))
       _los[ch] = static_cast<int>(_order.size()), _order.push_back(2398 + ch);
 }
 
 void Packer::packet(unsigned k, const Channels &c, uint8_t *b, Packet &p) {
-  const unsigned hop = static_cast<unsigned>(_m.hop_every), index = k / hop % kHopLength;
+  const unsigned hop = static_cast<unsigned>(_m.hop_every), n = k - _first, index = n / hop % kHopLength; // n: the link's own count
   const int ch = _seq[index];
   std::fill(b, b + _m.bytes, uint8_t{0});
   const auto four = [&](size_t first, uint8_t *to, auto &&ten) { // channels of 10 bits, the low bits first
@@ -116,15 +128,17 @@ void Packer::packet(unsigned k, const Channels &c, uint8_t *b, Packet &p) {
     for (int j = 0; j < 5; j++)
       to[j] = static_cast<uint8_t>(w >> (8 * j));
   };
-  if (ch == kSyncChannel && k % 2 == 0) { // (at four packets a hop two of them, as a module without telemetry does: it is found sooner)
-    sync(b, static_cast<uint8_t>(index), k, _m.rate_hz);
+  const unsigned at = n % hop;
+  const bool fresh = n < 400 * hop; // (the first five passes; number 0 itself can miss its time)
+  if (ch == kSyncChannel && (fresh ? at == 1 || at == 2 : answer(k - at) ? at == 1 : at % 2 == 0)) {
+    sync(b, static_cast<uint8_t>(index), n, _m.rate_hz);
   } else if (is_full(_m.rate_hz)) {
     const auto half = [](int v) { return std::clamp(v, 0, 2047) >> 1; };
     b[0] = c[4] > kMid ? 0x80 : 0;
     four(0, b + 1, half), four(5, b + 6, half);
   } else {
     four(0, b + 1, stick_to);
-    const unsigned turn = k % 7;
+    const unsigned turn = n % 7;
     b[6] = static_cast<uint8_t>((c[4] > kMid) << 7 | turn << 3 | static_cast<unsigned>(turn == 6 ? to_n(c[11], 16) : to_3(c[5 + turn])));
   }
   words(b, ch, p);
@@ -132,7 +146,10 @@ void Packer::packet(unsigned k, const Channels &c, uint8_t *b, Packet &p) {
 
 // (7 bytes: the last switch mode bit is "hybrid"; at the "Full" rates 0, which is 8 channels)
 void Packer::sync(uint8_t *b, uint8_t index, unsigned k, int rate_hz) const {
-  const uint8_t y[7] = {kSync, index, static_cast<uint8_t>(k), static_cast<uint8_t>(number_of(rate_hz) << 4 | 0 << 1 | !is_full(rate_hz)), _uid[3], _uid[4], _uid[5]};
+  int code = 0; // 1: one in 128 .. 7: one in 2
+  for (int r = _ratio; r && r <= 128; r *= 2)
+    code++;
+  const uint8_t y[7] = {kSync, index, static_cast<uint8_t>(k), static_cast<uint8_t>(number_of(rate_hz) << 4 | code << 1 | !is_full(rate_hz)), _uid[3], _uid[4], _uid[5]};
   std::copy(y, y + 7, b);
 }
 

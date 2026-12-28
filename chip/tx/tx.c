@@ -12,7 +12,9 @@
  * second half of the places, 6 the amplifier (PHY 0x4b5 | 0x4fb << 16), 7 status, 8 sent, 9 bus fault, 10 oscillator, 11 PSM words wrong, 15 dry: the transmitter
  * stays off, 16 the most degrees C, 17 18 19 its temperature: now, the highest, before the first packet, 21 library words wrong, 25 26 fixes(),
  * 27 cycles play_on() took, 28 left out or not in tune, 29 packets the host has put in, 30 late, 31 stop, 32 empty, 33 slots, 34 least cycles to
- * spare, 35 the time: see tell(), 36 sent in their newest version, 37 38 39 most cycles a retune, a packet's making and play_off() took */
+ * spare, 35 the time: see tell(), 36 sent in their newest version, 37 38 39 most cycles a retune, a packet's making and play_off() took;
+ * for listen(): 40 bytes of samples so far, 41 words of them a time, 42 a word of the gain table, 43 bytes of the filter program, 44 times it did not come to an end,
+ * 45 46 most cycles until it hears and until all is the transmitter's again, 47 bytes from one time's samples to the next's */
 #define CTL ((volatile u32 *)0x25000)
 #define FREQ ((const u16 *)0x37000)	/* 48 u16 a frequency, as a first tune */
 #define PSM ((const u32 *)0x22000)
@@ -21,6 +23,9 @@
 #define PKT ((const u32 *)0x23000)	/* (in the 32 KiB that CTL is in too: the host's way to others is longer.) 64 places of 16 words: 0 frequency (NONE: leave it out), from 1 on the symbols' values, 4 a word. Number k is
 					 * in place k & 31, its newest version in 32 more */
 #define NONE 0xffffffff
+#define LISTEN 0x80000000	/* with a frequency, one of the second 80: nothing is sent in this slot, what comes in is kept */
+#define DDC ((const u32 *)0x3b000)	/* the receiver's filter (firmware/ddc.py, the short one) */
+#define HEARD ((u32 *)0x40000)	/* 32768 words round and round: 5 MS/s, bytes I Q I Q */
 /* What all packets have in common: 0 symbols before the ones above, 1 how many of those, 2 PSM step | 65536 / step - 1 << 16, 3 their SF, 4 1: the
  * chirps run downwards, 5 where the last one before them ends, in chips; from 8 on the first symbols, as the PSM wants them */
 #define HEAD ((const u32 *)0x32000)
@@ -30,7 +35,7 @@
 #define REPORT R16(0x4c4)
 #define ASK R16(0x4c6)
 #define LEAD 8000	/* cycles, 49 us: the amplifier goes on so long before a packet */
-#define MAKE 4000	/* 25 us: a packet's making takes at most (it was 7) */
+#define MAKE 5500	/* 34 us: a packet's making takes at most (it was 11, for the longest) */
 #define TUNE 20000	/* 0.12 ms: and a retune (44 us) */
 #define WDOG (*(volatile u32 *)0x18000634)
 #define phy_struct ((u32 *)0x36000)
@@ -107,6 +112,42 @@ static void payload(const u32 *p)
 		last = down ? s - end : end;
 	}
 }
+/* The receiver for one slot, as firmware/stream.c has it, in a quarter of the sample memory: words 0 to 1023 the capture, to 2047 the filter's output. The tones that lay
+ * there are put back after it, and the PSM's program. A receiver's answer begins some 0.2 ms after the packet before it has ended */
+static void listen(const u16 *v, u32 k, u32 t0)
+{
+	static const u16 kept[9] = {0x4b1, 0x4fa, 0x53c, 0x9ac, 0x979, 0x4b0, 0x4f9, 0x53d, 0x6da};
+	volatile u32 *b = CTL, *addr = &R32(0x130), *data = &R32(0x134); u16 was[9]; u32 i, rd = 0, w = b[40], g = b[42], t = CYC;
+	for (i = 0; i < 9; i++) was[i] = phy_r(kept[i]);
+	R32(0x120) = 0x04000500;
+	tune(v);
+	phy_m(0x6da, 0x120, 0x120); phy_m(0x4b1, 0xb800, (g >> 20 & 1) << 15 | (g >> 12 & 7) << 11); phy_m(0x4fa, 0xf00, (g >> 16 & 15) << 8);
+	phy_m(0x53c, 0x1e0f, (g >> 4 & 15) << 9 | (g >> 8 & 15)); phy_m(0x9ac, 0x3c1, (g & 15) << 6 | 1); phy_m(0x979, 0x1ff, 1);
+	phy_m(0x4b0, 0x1400, 0x1400); phy_m(0x4f9, 0x80, 0x80); phy_m(0x53d, 9, 9);
+	MEM_ADDR = 1 << 24; (void)MEM_ADDR; for (i = 0; i < b[43] / 4; i++) MEM_DATA = DDC[i];
+	MEM_ADDR = 1 << 24 | 1 << 16; (void)MEM_ADDR; MEM_DATA = 0;
+	for (i = 0x7d0; i < 0x7ee; i++) if (i != 0x7df && i != 0x7e7) phy_w(i, 0);
+	R16(0x552) = 0; R16(0x554) = 1023; phy_w(0x7d1, 8); R16(0x492) = (R16(0x492) & ~0x32) | 0x12; phy_w(0x7d4, 0x8012);
+	phy_m(0x7d0, 1, 1); phy_m(0x7d0, 2, 2); phy_m(0x7d0, 2, 0); phy_w(0x7e9, 0x161); phy_m(0x7d5, 1, 1);
+	ASK = 0; REPORT = 0; R32(0x120) = 0x04000506; R32(0x120) = 0x04000502;
+	most(45, CYC - t);
+	while (rd < b[41]) {
+		u32 *q = HEARD + (((w >> 2) + rd) & 32767);
+		for (i = 0; ((REPORT - rd) & 0xffff) < 64 && ++i < 40000;);
+		if (i == 40000) { b[44]++; break; }		/* it stands still */
+		*addr = 0x1000 + ((rd * 4) & 0xfff);
+		for (i = 8; i--; q += 8) { q[0] = *data; q[1] = *data; q[2] = *data; q[3] = *data; q[4] = *data; q[5] = *data; q[6] = *data; q[7] = *data; }
+		rd += 64; b[40] = w + 4 * rd; tell(k, t0);
+	}
+	b[40] = w + b[47]; t = CYC;	/* (the host reads whole blocks: what is left of the last one is old) */
+	ASK = 1; for (i = 0; i < 20000 && ASK != 2; i++);	/* stopped while it reads a sample it can hang the bus */
+	R32(0x120) = 0x04000500;
+	phy_m(0x7d0, 1, 0); phy_w(0x7e9, 0); phy_m(0x7d5, 1, 0); R16(0x492) &= ~0x32;
+	for (i = 0; i < 9; i++) phy_w(kept[i], was[i]);
+	*addr = 0; for (i = 0; i < 2048; i++) *data = LIB[i];
+	MEM_ADDR = 1 << 24; (void)MEM_ADDR; for (i = 0; i < b[1] / 4; i++) MEM_DATA = PSM[i];
+	most(46, CYC - t);
+}
 __attribute__((section(".text.entry"))) int entry(void)
 {
 	u32 i, k, guard, t0, warm, bad = 0, locked, tuned = PKT[0], none = 0; static const u32 silence; volatile u32 *b = CTL; u32 digital = b[2];
@@ -147,6 +188,7 @@ __attribute__((section(".text.entry"))) int entry(void)
 		if (CYC - warm > 81600000 && p[0] == tuned) { warm = CYC; b[17] = temperature(); if ((int)b[17] > (int)b[18]) b[18] = b[17]; }	/* every half second */
 		if ((int)b[17] >= (int)b[16]) { b[7] = 0x500; break; }
 		if (p[0] == NONE) { b[28]++; continue; }
+		if (p[0] & LISTEN) { b[35] = 0; listen(FREQ + 48 * (80 + (p[0] & 127)), k, t0); tuned = NONE; b[35] = 0; continue; }
 		if (p[0] != tuned || !locked) { i = CYC; locked = tune(FREQ + 48 * p[0]); tuned = p[0]; most(37, CYC - i); }
 		if (!locked || !BAND(FREQ + 48 * p[0]) || !b[4]) { b[28]++; continue; }	/* never out of tune */
 		R32(0x120) = 0x04000500; spin(1000);

@@ -12,14 +12,18 @@ import time
 FAIL = []
 
 
-def frame(ch):
-    p = sum(c << 11 * i for i, c in enumerate(ch)).to_bytes(22, "little")
+def crc(b):
     c = 0
-    for x in b"\x16" + p:
+    for x in b:
         c ^= x
         for _ in range(8):
             c = (c << 1 ^ 0xD5) & 255 if c & 128 else c << 1
-    return bytes([0xEE, 24, 0x16]) + p + bytes([c])
+    return c
+
+
+def frame(ch):
+    p = sum(c << 11 * i for i, c in enumerate(ch)).to_bytes(22, "little")
+    return bytes([0xEE, 24, 0x16]) + p + bytes([crc(b"\x16" + p)])
 
 
 SAFE = frame([992, 992, 172, 992, 191] + [191] * 11)
@@ -225,6 +229,53 @@ L16 = [192, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 1600, 1704, 1752]
 HYBRID = [191, 1792, 191, 191, 191, 191, 191, 191, 992, 992, 1792, None]
 
 
+RATIO = {50: 16, 100: 32, 150: 32, 250: 64, 333: 128, 500: 128}
+
+
+def frames(b, kind):
+    out = []
+    while len(b) > 4: # (what the terminal gave back before the program had it comes first)
+        f = b[:b[1] + 2]
+        if len(f) < 5 or len(f) != b[1] + 2 or crc(f[2:-1]) != f[-1]:
+            b = b[1:]
+            continue
+        b = b[len(f):]
+        if f[2] == kind:
+            out.append(f)
+    return out
+
+
+def answered(rate, gone=False, phrase="one", off=False):
+    # a receiver that answers: what it says goes to the radio, as long as it comes
+    r = Radio(f"answers at {rate} Hz{' that end' if gone else ''}{'' if phrase == 'one' else ' of another'}{', off' if off else ''}", ANSWER=f"93 -61 7 0.5 {2 if gone else 99} {phrase}")
+    r.say(f"rate {rate}", f"answers {'off' if off else 'on'}", "mode tx")
+    r.feed(SAFE, 7.5 if gone else 4.5 if rate >= 250 else 5.5)
+    r.say("mode off")
+    r.feed(SAFE, 0.8)
+    heard, back, got = [int(a[0]) for _, a in r.lines("ear")], [a for _, a in r.lines("back")], frames(r.back, 0x14)
+    ratio = 0 if off else RATIO[rate]
+    codes = {int(a[2]) for _, a in r.lines("sync") if len(a) == 3 and a[1] == "ratio"}
+    r.check(codes == {8 - (ratio.bit_length() - 1) if ratio else 0}, f"the receiver is told of {codes}")
+    r.check(not r.lines("unheard") and not r.lines("answers:"), "samples were not taken")
+    own = [l for _, l in r.log if l and l[0] in ("air", "ear", "sync") and "to" not in l][:4]
+    r.check(sum(l[0] == "sync" for l in own) >= 1, f"it does not begin with sync packets: {own}")
+    if off:
+        return r.check(not heard and not back and not got, "it listens"), r.end()
+    slots = [int(a[0]) for _, a in r.lines("air")]
+    r.check(heard and all((k - heard[0]) % ratio == 0 for k in heard) and len(heard) >= (max(slots) - min(slots)) // ratio - 1, f"it listens at {heard[:9]}")
+    if phrase != "one":
+        return r.check(not got and set(map(tuple, back)) == {("none",)}, f"taken for ours: {back[-1:]}"), r.end()
+    want = [61, 0, 93, 7, 1, {50: 2, 100: 4, 150: 5, 250: 7, 333: 8, 500: 9}[rate], 0]
+    r.check(len(got) > (8 if gone else 6), f"{len(got)} frames")
+    r.check(all(list(f[3:10]) == want for f in got[2:]) and got[-1][10] in range(40, 53), f"they say {[list(f[3:13]) for f in got[2:5]]}, not {want}")
+    says = [a for a in back if a[0] != "none"]
+    r.check(says and says[-1][:3] == ["93", "-61", "7"], f"the app is told {back[-3:]}")
+    r.check((back[-1][0] == "none") == gone and back[0][0] == "none", f"in the end: {back[-1]}, first: {back[0]}")
+    if gone: # 1.5 s of answers, 2.5 s later it is known to be away
+        r.check(len(got) < 4.6 / 0.24, f"{len(got)} frames, though the receiver is away")
+    r.end()
+
+
 def quick_arm(rate, ms, silence):
     # AUX1 high right after it began, or right after the sticks came back: the first tenth of a second on the air says disarmed all the same
     r = Radio(f"armed {ms} ms after {'a silence' if silence else 'it began'}, {rate} Hz")
@@ -391,7 +442,7 @@ def newest(rate):
     n = len(r.air(t)) + len(r.lines("sync", t))
     r.check(abs(n - 0.5 * rate) < 0.04 * rate + 2, f"{n} packets in half a second")
     # before it began, it told receivers at each other rate where to go
-    told = {(int(l[2]), int(l[4])) for _, l in r.lines("sync") if len(l) > 2}
+    told = {(int(l[2]), int(l[4])) for _, l in r.lines("sync") if len(l) > 3}
     r.check(told == {({50: 9, 100: 8, 250: 6, 333: 5}[rate], x) for x in {50, 100, 150, 250, 333, 500} - {rate}}, f"does not announce its rate: {told}")
     i = r.back.find(b"\xc8\x0d\x3a\xea\xee\x10")
     r.check(i >= 0 and int.from_bytes(r.back[i + 6:i + 10], "big") == {50: 200000, 100: 100000, 250: 40000, 333: 30030}[rate], "the radio is not told when")
@@ -424,6 +475,7 @@ tests += [lambda a=a: hears(*a) for a in (
     ("hears 8 channels", "333 8 2.5", 4, [(L8, 700)]), ("hears 12", "333 12 2.5", 4, [(L12, 700)]), ("hears 16", "333 16 2.5", 4, [(L16, 700)]), ("hears 100 Hz", "100 16 5", 7, [(L16, 420)]),
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
+tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
 tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
 tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True), (333, 0, False), (100, 4, False), (333, 2, True))]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]

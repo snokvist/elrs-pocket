@@ -24,6 +24,13 @@ struct Link {
 using Frame = std::vector<uint8_t>;
 Frame channels_frame(const Channels &c); // 26 bytes, type 0x16
 Frame link_frame(const Link &l);         // type 0x14: what a receiver tells a flight controller about the link
+// The same as a module tells it to the radio: the way up as the receiver has it, in its answers, and the way down as they come in here
+struct Both {
+  int dbm1 = 0, dbm2 = 0, quality = 0, snr = 0, antenna = 0; // up. dbm2: 0 with one antenna; snr: dB
+  int rate_hz = 0;
+  int down_dbm = 0, down_quality = 0;
+};
+Frame link_frame(const Both &l);
 
 // What a radio's module tells the radio, so that its sticks come right before they are needed: a frame each period_s; the last one
 // came early_s before its time (negative: late)

@@ -38,17 +38,27 @@ uint16_t link_seed(const studio::elrs::Uid &uid);
 constexpr int kRates[] = {50, 100, 150, 250, 333, 500};
 inline bool is_full(int rate_hz) { return rate_hz == 100 || rate_hz == 333; }
 
-// A transmitter's packets, no telemetry. "Hybrid" switches; at the "Full" rates 8 channels and AUX1.
+// How often ExpressLRS leaves a packet out by itself, for the receiver to answer in: one in so many
+int usual_ratio(int rate_hz);
+// What an answer (8 or 13 bytes, their CRC checked) says about how the receiver hears us. False: it is about something else
+bool link_of(const uint8_t *b, bool full, crsf::Both &out);
+
+// A transmitter's packets. "Hybrid" switches; at the "Full" rates 8 channels and AUX1.
 class Packer {
 public:
-  explicit Packer(const std::string &phrase, int rate_hz = 50); // throws std::runtime_error for a rate that is none of kRates
+  // ratio: one packet in so many (2, 4 .. 128) is left out, for the receiver to answer in; 0: none. Throws std::runtime_error for a rate that is none of kRates
+  explicit Packer(const std::string &phrase, int rate_hz = 50, int ratio = 0);
+  // Number k is the link's first: it begins on the channel where receivers wait (else that can be 3 s away)
+  void begin(unsigned k) { _first = k; }
+  bool answer(unsigned k) const { return _ratio && (k - _first) % static_cast<unsigned>(_ratio) == 0; }
+  int place(unsigned k) const { return _los.at(channel(k)); } // of number k's frequency in los()
   const studio::elrs::Mode &mode() const { return _m; }
   bool mirrored() const { return !(_uid[5] & 1); } // its chirps run the other way ("InvertIQ" is the UID's last bit)
   const std::vector<int> &los() const { return _order; } // the oscillator's frequencies, MHz: a packet names one by its place
   using Head = std::array<uint32_t, 40>; // for the chip, as chip/tx/tx.c has them
   using Packet = std::array<uint32_t, 12>;
   Head head() const;
-  // Number k: its 8 or 13 bytes, and what the chip makes it from. One or two sync packets at each pass of the sync channel
+  // Number k: its 8 or 13 bytes, and what the chip makes it from. One or two sync packets at each pass of the sync channel, two at the first ones
   void packet(unsigned k, const crsf::Channels &c, uint8_t *bytes, Packet &p);
   // A sync packet on the sync channel that says: go on at this rate. A receiver that waits at this Packer's rate goes there at once
   void announce(unsigned k, int rate_hz, Packet &p);
@@ -58,7 +68,10 @@ public:
 private:
   void words(uint8_t *bytes, int channel, Packet &p); // sets the CRC
   void sync(uint8_t *bytes, uint8_t index, unsigned k, int rate_hz) const;
+  int channel(unsigned k) const { return _seq[(k - _first) / static_cast<unsigned>(_m.hop_every) % studio::elrs::kHopLength]; }
   const studio::elrs::Mode &_m;
+  const int _ratio;
+  unsigned _first = 0;
   const studio::elrs::Uid _uid;
   const uint16_t _seed;
   const std::array<uint8_t, studio::elrs::kHopLength> _seq;

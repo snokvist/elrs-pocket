@@ -19,7 +19,7 @@ namespace app {
 struct Settings { // ~/.config/elrs-pocket/settings, for its owner's eyes only: the phrase is in it
   std::string phrase, source = "keys";
   int uart_baud = 420000, stages = 2, rate = 50; // rate: packets a second, to send
-  bool uart = true, sound = true;
+  bool uart = true, sound = true, answers = true; // answers: the receiver's, while sending (telemetry)
   void load();
   std::string save() const; // what failed, or ""
 };
