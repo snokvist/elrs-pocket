@@ -22,12 +22,13 @@ public:
   // The same for one of 13 bytes. sixteen: the link sends 16 channels in turns (Follower::Status::switches), not 8 or 12. Only a sync packet
   // says which it is, and a radio can be set to another while it sends: what does not look like the last one's is not handed on before the next one.
   bool full(const uint8_t *b, bool sixteen, crsf::Channels &out);
-  void sync(); // a sync packet has come: call it before full()'s next
-  void forget() { _known = _heard = 0, _ch = crsf::at_rest(), sync(); } // the link is lost. (The next one can be at a rate that does not send them all)
+  void sync(bool sixteen); // a sync packet has come, and says this: call it before full()'s next
+  void forget() { _known = _heard = _row = _told = 0, _both = _doubt = false, _ch = crsf::at_rest(); } // the link is lost. (The next one can be at a rate that does not send them all)
 
 private:
   crsf::Channels _ch = crsf::at_rest();
-  unsigned _known = 0, _heard = 0, _row = 0;  // _heard, _row: full()'s packets; those of the first set in a row
+  unsigned _known = 0, _heard = 0, _row = 0;            // _heard, _row: full()'s packets; those of the first set in a row
+  unsigned _told = 0;                                   // sync packets in a row that say another number of channels
   bool _sixteen = false, _both = false, _doubt = false; // _both: the second set has come since the last sync packet
 };
 

@@ -124,7 +124,7 @@ std::vector<int8_t> heard() {
         for (size_t j = 0; j < 5; j++)
           b[at + j] = static_cast<uint8_t>(w >> (8 * j));
       };
-      if (seq[index] == kSyncChannel && k % static_cast<unsigned>(m.hop_every) == 1) {
+      if (seq[index] == kSyncChannel && (k % static_cast<unsigned>(m.hop_every) == 1 || k % static_cast<unsigned>(m.hop_every) == 2)) { // (two, as a radio that hears nobody)
         const uint8_t s[7] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>((rate == 500 ? 4 : rate == 333 ? 5 : 8) << 4 | (channels == 16 || !channels)), uid[3], uid[4], uid[5]};
         std::copy(s, s + 7, b);
       } else if (full) {

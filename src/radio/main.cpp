@@ -229,7 +229,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
         continue;
       last = s;
       if (s.type == kSync)
-        unpack.sync();
+        unpack.sync(st.switches);
       crsf::Channels ch;
       const bool full = mode_for(st.rate_hz)->bytes == kFullBytes; // (its bytes are not all in s.bytes, nor is what kind it is)
       if (full ? packet_type(s.full) != kSticks || !unpack.full(s.full, st.switches, ch) : s.type != kSticks || !unpack.packet(s.bytes, s.nonce, st.tlm_ratio, seed, ch))

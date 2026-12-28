@@ -149,7 +149,7 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
   crsf::Channels in, out;
   uint8_t b[kFullBytes], as8[kBytes];
   Packer::Packet p;
-  bool first = false;
+  int held = 0;
   for (unsigned k = 0; k < 500; k++) {
     for (auto &v : in)
       v = static_cast<uint16_t>(rng() % 2048);
@@ -157,16 +157,15 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
     CHECK(from_full(b, as8) == link_seed(uid) && crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)) == (b[11] | b[12] << 8));
     if (packet_type(b) != kSticks)
       continue;
-    if (!un.full(b, false, out)) { // (one more is waited for: it could be a link with 12)
-      CHECK(!first);
-      first = true;
+    if (!un.full(b, false, out)) { // (some are waited for: it could be a link with 12)
+      held++;
       continue;
     }
     CHECK(out[12] == crsf::kMid && (out[4] == crsf::kHigh) == (in[4] > crsf::kMid));
     for (const size_t i : {0, 1, 2, 3, 5, 6, 7, 8})
       CHECK(out[i] == (in[i] & ~1));
   }
-  CHECK(first);
+  CHECK(held == 7);
   // As other transmitters send it: channel n has the value v[n]. AUX1 is low, AUX2 high: one taken for the other says armed
   crsf::Channels v = {600, 700, 180, 800, 190, 1800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1750};
   const auto sent = [&](int channels, bool second) {
@@ -190,54 +189,87 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
   for (const int n : {12, 16})
     for (const bool begin : {false, true}) {
       un.forget();
-      CHECK(!un.full(sent(n, begin), n == 16, out)); // (the other half is not known yet)
+      for (int i = 0; i < 3; i++) // (the first time the other half is not known yet)
+        CHECK(!un.full(sent(n, begin ^ (i & 1)), n == 16, out));
       CHECK(un.full(sent(n, !begin), n == 16, out) && right(n));
     }
-  // The radio is set to another number of channels, and the sync packets that say so do not come for a while
+  un.forget();
+  for (int i = 0; i < 6; i++) // 12, and the second set is lost at first: the other channels are not guessed
+    CHECK(!un.full(sent(12, false), false, out));
+  CHECK(un.full(sent(12, true), false, out) && right(12));
+  // The radio is set to another number of channels, and the sync packets that say so do not come for a while; long after the last one, or right after
+  const auto sticks = [&] { return out[0] == v[0] && out[1] == v[1] && out[2] == v[2] && out[3] == v[3]; };
   for (const int from : {8, 12, 16})
     for (const int to : {8, 12, 16})
-      for (const bool begin : {false, true}) {
-        if (from == to)
-          continue;
-        un.forget();
-        bool second = false;
-        for (int i = 0; i < 40; i++, second = !second)
-          un.full(sent(from, second && from != 8), from == 16, out);
-        int odd = 0;
-        second = begin;
-        for (int i = 0; i < 40; i++, second = !second)
-          if (un.full(sent(to, second && to != 8), from == 16, out)) {
-            const bool sticks = out[0] == v[0] && out[1] == v[1] && out[2] == v[2] && out[3] == v[3];
-            CHECK(from == 12 && to == 16 ? true : sticks && out[4] < crsf::kMid);
-            odd += !sticks || out[5] != v[5];
+      for (const bool begin : {false, true})
+        for (const bool soon : {false, true})
+          for (const uint16_t aux2 : {190, 992, 1800}) {
+            if (from == to)
+              continue;
+            un.forget(), v[5] = aux2;
+            bool second = false;
+            for (int i = 0; i < 40; i++, second = !second)
+              un.full(sent(from, second && from != 8), from == 16, out);
+            if (soon)
+              un.sync(from == 16);
+            int odd = 0, shifted = 0;
+            second = begin;
+            for (int i = 0; i < 60; i++, second = !second)
+              if (un.full(sent(to, second && to != 8), from == 16, out))
+                odd += !sticks() || out[4] >= crsf::kMid, shifted += out[5] != v[5];
+            CHECK(odd == 0 || (from == 12 && to == 16)); // (nothing shows this one before the sync packet: ExpressLRS's own receivers have to wait for it, too)
+            CHECK(shifted <= (from == 16 && to == 8 ? 13 : from == 16 || to == 16 ? 60 : 0));
+            const bool other = (from == 16) != (to == 16);
+            un.sync(to == 16);
+            if (other)
+              CHECK(!un.full(sent(to, false), to == 16, out)); // (one alone does not count)
+            un.sync(to == 16);
+            int got = 0, wrong = 0;
+            for (int i = 0; i < 20; i++, second = !second)
+              if (un.full(sent(to, second && to != 8), to == 16, out))
+                got++, wrong += !right(to) && !(i == 0 && from == 8 && right(8)); // (from 8 to 12: the new ones one packet later)
+            CHECK(got >= 12 && wrong == 0);
           }
-        // (from 12 to 16 nothing shows it: ExpressLRS's own receivers have to wait for the sync packet, too)
-        CHECK(from == 12 && to == 16 ? true : odd <= 1);
-        un.sync();
-        int got = 0;
-        for (int i = 0; i < 6; i++, second = !second)
-          if (un.full(sent(to, second && to != 8), to == 16, out))
-            got += right(to) || (i == 0 && from == 8 && right(8)) ? 1 : -100; // (from 8 to 12: the new ones one packet later)
-        CHECK(got >= 4);
-      }
-  // 16 channels, AUX2 low as well: the sets do not take turns any more
-  un.forget(), v[5] = 190;
-  for (int i = 0; i < 20; i++)
-    un.full(sent(16, i % 2), true, out);
-  int more = 0;
-  for (int i = 0; i < 60; i++)
-    more += un.full(sent(8, false), true, out);
-  CHECK(more <= 12);
-  // A weak link with 12 or 16 channels, of which half the packets are lost, goes on
-  for (const int n : {12, 16}) {
-    un.forget(), more = 0;
-    for (int i = 0; i < 4000; i++) {
-      if (i % 300 == 299)
-        un.sync();
-      if (rng() % 2)
-        more += un.full(sent(n, i % 2), n == 16, out);
+  // Another model: its sync packets come first, and then still two packets of the last one
+  for (const int to : {8, 12, 16})
+    for (const bool begin : {false, true}) {
+      un.forget(), v[5] = 1800;
+      for (int i = 0; i < 40; i++)
+        un.full(sent(to == 16 ? 12 : 16, i & 1), to != 16, out);
+      un.sync(to == 16), un.sync(to == 16);
+      CHECK(!un.full(sent(to == 16 ? 12 : 16, begin), to == 16, out) && !un.full(sent(to == 16 ? 12 : 16, !begin), to == 16, out));
     }
-    CHECK(more > 1800);
+  // One that says "16" and then again "8": nothing has changed
+  un.forget();
+  for (int i = 0; i < 9; i++)
+    un.full(sent(8, false), false, out);
+  un.sync(true);
+  CHECK(!un.full(sent(8, false), true, out));
+  un.sync(false);
+  CHECK(un.full(sent(8, false), false, out) && right(8));
+  un.sync(true);
+  CHECK(!un.full(sent(8, false), true, out)); // (two in a row it must be)
+  un.sync(false);
+  CHECK(un.full(sent(8, false), false, out) && right(8)); // (at once: nothing was forgotten)
+  // 16 channels: the packet that says AUX1 has gone low is lost, the next one is of the second set
+  un.forget(), v[4] = crsf::kHigh;
+  for (int i = 0; i < 6; i++)
+    un.full(sent(16, i & 1), true, out);
+  CHECK(out[4] == crsf::kHigh);
+  v[4] = 190;
+  CHECK(un.full(sent(16, true), true, out) && out[4] == crsf::kLow);
+  // A weak link goes on: 12 or 16 channels, three packets of four are lost
+  for (const int n : {12, 16}) {
+    un.forget();
+    int row = 0, most = 0;
+    for (int i = 0, all = 0; i < 400000; i++) {
+      if (i % 300 == 299 && rng() % 4 == 0)
+        un.sync(n == 16);
+      if (rng() % 4)
+        continue;
+      row = un.full(sent(n, i & 1), n == 16, out) || ++all < 20 ? 0 : row + 1, most = std::max(most, row);
+    }
+    CHECK(most < (n == 16 ? 16 : 1));
   }
   un.forget(); // what this rate does not send is at rest then, not where another rate left it
   for (auto &v : in)
@@ -245,7 +277,8 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
   unsigned n = 1;
   for (pack.packet(n, in, b, p); packet_type(b) != kSticks; n++)
     pack.packet(n + 1, in, b, p);
-  un.full(b, false, out);
+  for (int i = 0; i < 7; i++)
+    un.full(b, false, out);
   CHECK(un.full(b, false, out));
   for (size_t i = 9; i < 16; i++)
     CHECK(out[i] == (i == 12 ? crsf::kMid : crsf::at_rest()[i]));
