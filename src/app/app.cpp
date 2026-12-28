@@ -143,9 +143,12 @@ void App::typing(const Press &p) {
   } else if (p.code == KEY_ENTER) {
     if (_typed.empty())
       return;
-    _set.phrase = _typed, _typed.clear(), _typing = false, _other = true;
+    _set.phrase = _typed, _typed.clear(), _typing = false;
     save();
     _radio.tell("mode off"), _radio.tell("phrase " + _set.phrase);
+    _ear = {}; // (the old link is not lost, and the next one not recovered)
+    if (_radio.state == "locked")
+      _radio.state = "off", _radio.sticks = false;
     go(_page);
   } else if (p.code == KEY_ESC) {
     _typed.clear();
@@ -247,8 +250,6 @@ App::~App() {
 void App::hear(double dt) {
   Ear::Now n;
   n.rx = _page == Page::Rx, n.state = _radio.state, n.error = !_radio.error.empty(), n.sticks = _radio.sticks, n.aux1 = _radio.ch[4] > 992, n.quality = _radio.link.quality;
-  if (_other) // (until the old link has ended: it is not lost, and the next one not recovered)
-    _ear = {}, _other = n.state == "locked";
   for (const Sound s : _ear.step(n, dt))
     if (_set.sound)
       _speaker.play(s);

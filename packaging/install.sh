@@ -18,7 +18,7 @@ for ko in brcmfmac brcmfmac-cyw; do
 	have=$(modinfo -F vermagic ./$ko.ko | cut -d' ' -f1)
 	[ "$have" = "$(uname -r)" ] || { echo "$ko.ko is for the kernel '$have', this is $(uname -r)"; exit 1; }
 done
-for f in elrs-pocket elrs-radio LICENSE NOTICE.txt armed.wav disarm.wav rssi_org.wav rssi_red.wav swalert.wav telemco.wav telemko.wav telemok.wav warnng.wav; do
+for f in elrs-pocket elrs-pocket.png elrs-pocket.sudoers elrs-pocket.desktop elrs-radio elrs-radio.sh usb-serial.sh sdr-up.sh sdr-down.sh patch_fw.py chip.sh LICENSE NOTICE.txt armed.wav disarm.wav rssi_org.wav rssi_red.wav swalert.wav telemco.wav telemko.wav telemok.wav warnng.wav; do
 	[ -s ./$f ] || { echo "$f is missing: nothing has been changed"; exit 1; }
 done
 visudo -cqf ./elrs-pocket.sudoers # (a broken file in sudoers.d breaks sudo)

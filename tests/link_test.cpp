@@ -577,6 +577,18 @@ static void test_app() {
       }
       CHECK(names() == (cut ? "rssi_red.wav " : "rssi_red.wav --raw "));
     }
+    // Nor when something newer about the same waits, or it was cut short for that
+    for (const app::Sound first : {app::Sound::Disarmed, app::Sound::Critical}) {
+      std::ofstream(d + "/heard").close();
+      app::Speaker x(std::string(SOURCE_DIR) + "/third_party/edgetx-sounds");
+      x.play(first);
+      for (int i = 0; i < 100; i++, ::usleep(5000)) {
+        if (i == 10)
+          x.play(app::Sound::Armed);
+        x.step(0.005);
+      }
+      CHECK(names() == app::word(first) + " armed.wav --raw ");
+    }
     const std::string path = std::getenv("PATH");
     ::unlink((d + "/pw-play").c_str()), ::setenv("PATH", d.c_str(), 1);
     app::Speaker x(d);
@@ -630,6 +642,14 @@ static void test_heard() {
   // Another phrase: the old link is not lost, and the next one is new
   key(KEY_P), key(KEY_T, 't'), key(KEY_ENTER);
   CHECK(heard(low, 0.1).empty() && heard("state searching", 0.2).empty() && heard("state locked", 0.2) == "telemco.wav ");
+  key(KEY_P), key(KEY_T, 't'), key(KEY_ENTER); // (the same when all of it comes at once: held up meanwhile)
+  CHECK(heard("state searching\nstate locked", 0.2) == "telemco.wav " && heard("state searching", 0.2) == "telemko.wav ");
+  // What waits to be said is not said on the other page; what is being said goes on
+  script(d + "/pw-play", "trap 'echo cut >> " + d + "/heard; exit' TERM\necho \"${1##*/}\" >> " + d + "/heard\nsleep 0.3 &\nwait\n");
+  heard("state locked", 0.05), heard(high, 0.1), key(KEY_TAB);
+  CHECK(heard("state off", 0.7).empty());
+  key(KEY_TAB), heard("state searching", 0.1);
+  script(d + "/pw-play", "echo \"${1##*/}\" >> " + d + "/heard\n");
   CHECK(heard("error it is broken\nstate off", 0.2) == "warnng.wav ");
   key(KEY_TAB), heard("state off", 0.1), key(KEY_ENTER);
   // Told to send with AUX1 on; then off; and on again while the chip starts: nothing armed is sent, and nothing says so

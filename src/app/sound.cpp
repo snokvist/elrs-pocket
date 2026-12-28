@@ -137,7 +137,7 @@ void Speaker::step(double dt) {
     _pid = -1;
     if (WIFEXITED(st) && WEXITSTATUS(st) == 127)
       _none = true, _next.clear();
-    else if (WIFEXITED(st) && WEXITSTATUS(st) != 0 && _word) // (a damaged file: this board is often just switched off)
+    else if (WIFEXITED(st) && WEXITSTATUS(st) != 0 && _word && std::none_of(_next.begin(), _next.end(), [&](Sound x) { return about(x) == about(_now); })) // (a damaged file: this board is often just switched off)
       return begin(_now, false);
   }
   if (_next.empty())
