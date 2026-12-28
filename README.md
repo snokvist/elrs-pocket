@@ -82,10 +82,10 @@ CRSF, 8N1, both directions, the same on both.
   link; channel 15 is the quality and 16 the level, as ExpressLRS's receivers have it (not when the radio sends 16 channels). **Without a link no channel frames come out**: that is what a flight
   controller's failsafe waits for. The first frame waits until each switch has been heard once (at 100 and 333 Hz
   up to eight packets: a radio with 8 channels does not say that there are no more).
-- **8, 12 or 16 channels** (100 and 333 Hz): only the radio's sync packets say which, and two of them must say the same. **Change it with the motors off.** After a
-  change what does not fit is held back until they have come: at once, or some seconds later when they are lost. But not everything shows: from 12 to 16
-  channels 9 to 12 are on the sticks until then, and from 16 to another number, or from 8 to 16, AUX2 to AUX5 can be another channel's. AUX1 is right in any case but 12 to 16.
-- **With 16 channels AUX1's middle is low**, as at every other setting: only above it is it armed.
+- **8, 12 or 16 channels** (100 and 333 Hz): only the radio's sync packets say whether there are 16. **Change the number with the motors off.** What does not fit is held
+  back until two of them have said so: at once, or some seconds later when packets are lost. (On a weak link that can happen from 8 to 12, too.) Not everything
+  shows before that. From 12 to 16: channels 9 to 12 are on the sticks. From 16 to 12, 16 to 8 or 8 to 16: channels from the sixth on can be another's.
+- **AUX1 is on or off**, with 16 channels too: every packet says which.
 - **USB with nobody reading:** nothing is kept while no computer is connected. When one is, but no program reads the port, some 20 frames wait in the USB
   controller: a program that opens the port later should throw away what comes in the first 0.1 s.
 - **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least three a second. It begins to send when AUX1 is low, and says "disarmed" for the first 0.1 s in any case. When none comes for half a
@@ -101,7 +101,7 @@ CRSF, 8N1, both directions, the same on both.
 | | |
 |---|---|
 | Channels into packets, and out of them, against ExpressLRS 3.6.4's own code, two phrases, "hybrid" and "wide" switches | 99630 of 99630 the same |
-| The same at 100 and 333 Hz, 40 phrases: sent; and received with 8, 12 and 16 channels | 158880 and 360000, all the same but for AUX1 with 16 channels: low when the packet says disarmed |
+| The same at 100 and 333 Hz, 40 phrases: sent; and received with 8, 12 and 16 channels | 158880 and 360000, all the same but for AUX1 with 16 channels, which is on or off here |
 | TRANSMIT from the app, keys pressed by a program, to a real ExpressLRS receiver | each key as it should be; longest gap 41 ms |
 | RECEIVE from a radio in the same room, half a minute each | 50 Hz: 1106 of 1107 packets; 100: 1689 of 1689; 250: 5341 of 5349; 333: 6742 of 6744; 500: 10687 of 10691 |
 | The radio changed from 500 to 100 Hz meanwhile | the channels are back after 3.3 s |

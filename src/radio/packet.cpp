@@ -88,10 +88,7 @@ bool Unpacker::full(const uint8_t *b, bool sixteen, Channels &out) {
     return false;
   for (size_t i = 0; i < 4; i++)
     _ch[low + i] = static_cast<uint16_t>(s[i] << 1), _ch[high + i] = static_cast<uint16_t>(t[i] << 1);
-  if (!sixteen)
-    _ch[4] = high1 ? kHigh : kLow;
-  else if (!high1) // disarmed: in the second set too. (So AUX1's middle is low, as at every other setting: it could be AUX2's of 8 channels)
-    _ch[4] = std::min(_ch[4], kLow);
+  _ch[4] = high1 ? kHigh : kLow; // (with 16 channels its 10 bits are there too, but in one set only, and they could be AUX2's of 8 channels)
   _known |= second ? 2u << 8 : 1u << 8;
   _heard++;
   out = _ch;

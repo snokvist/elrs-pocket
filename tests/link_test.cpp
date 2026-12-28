@@ -183,7 +183,7 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
   const auto right = [&](int channels) { // out is what a link with so many gives
     bool ok = true;
     for (size_t i = 0; i < 12; i++)
-      ok &= out[i] == (i == 4 && channels != 16 ? crsf::kLow : i > 8 && channels == 8 ? crsf::at_rest()[i] : v[i]);
+      ok &= out[i] == (i == 4 ? (v[4] > crsf::kMid ? crsf::kHigh : crsf::kLow) : i > 8 && channels == 8 ? crsf::at_rest()[i] : v[i]);
     return ok && out[12] == (channels == 8 ? crsf::kMid : v[12]) && (channels != 16 || std::equal(v.begin() + 13, v.end(), out.begin() + 13));
   };
   for (const int n : {12, 16})
@@ -258,6 +258,18 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
   CHECK(out[4] == crsf::kHigh);
   v[4] = 190;
   CHECK(un.full(sent(16, true), true, out) && out[4] == crsf::kLow);
+  // The other way round: armed stays armed when the radio goes from 16 to 8 or 12, wherever AUX2 is
+  for (const int to : {8, 12})
+    for (const uint16_t aux2 : {190, 992, 1800}) {
+      un.forget(), v[4] = 1700, v[5] = aux2;
+      for (int i = 0; i < 6; i++)
+        un.full(sent(16, i & 1), true, out);
+      CHECK(right(16));
+      for (int i = 0; i < 30; i++)
+        if (un.full(sent(to, to == 12 && (i & 1)), true, out))
+          CHECK(out[4] == crsf::kHigh);
+    }
+  v[4] = 190;
   // A weak link goes on: 12 or 16 channels, three packets of four are lost
   for (const int n : {12, 16}) {
     un.forget();
