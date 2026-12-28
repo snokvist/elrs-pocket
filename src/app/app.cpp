@@ -162,6 +162,8 @@ void App::typing(const Press &p) {
 
 void App::key(const Press &p, Canvas &c) {
   if (p.code == KEY_F12) { // Fn+P
+    if (_typing)
+      return _toast.show("not while the phrase is there to see");
     char b[64];
     const std::time_t t = std::time(nullptr);
     std::strftime(b, sizeof b, "/elrs-pocket-%Y%m%d-%H%M%S.png", std::localtime(&t));
@@ -328,6 +330,8 @@ void App::draw(Canvas &c) {
     s == "off" ? message(b, "Whatever is bound to this phrase will obey. Take the propellers off, and try its failsafe first. A radio with this phrase must be off.")
                : message("Turning the board's Wi-Fi chip into a radio...", "");
     std::snprintf(b, sizeof b, "O sticks  R %d Hz  V power %d/8  U UART  B baud", _set.rate, _set.stages), k2 = b;
+    if (s == "starting")
+      k1 = "Esc STOP", k2.clear();
   } else {
     draw_sticks(c);
     const bool armed = _radio.sticks && _radio.ch[4] > 992;

@@ -279,7 +279,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
   cfg.los_mhz = pack.los(), cfg.dry = g_dry, cfg.go_on = [turn] { return on(Doing::Tx, turn); };
   Packer::tones(cfg.tones, cfg.picks);
   const double slot = pack.mode().slot_us * 1e-6;
-  // In store on the chip beyond the next one: some 40 ms, for when this CPU is held up. A module goes on with its last sticks then too
+  // In store on the chip beyond the next one: 30 to 40 ms, for when this CPU is held up. A module goes on with its last sticks then too
   const unsigned kAhead = std::clamp(static_cast<unsigned>(std::ceil(0.03 / slot)), 2u, 20u);
   const unsigned kGoodbye = static_cast<unsigned>(0.3 / slot); // packets that say disarmed, before it goes off the air
   uint8_t bytes[kBytes];
@@ -337,6 +337,10 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
     double told = 0, shown = 0, timed = 0;
     bool safe = false; // sticks with AUX1 low have been seen since it began, and since the last silence: only then they count
     bool armed = false; // what is in store on the chip says so
+    // Then it says disarmed for a tenth of a second whatever AUX1 does: a receiver must have heard that before it hears armed. (The first packet
+    // can miss its time: with AUX1 high right after, the first one on the air would say armed)
+    const unsigned kCalm = std::max(5u, static_cast<unsigned>(0.1 / slot));
+    unsigned calm = 0;
     std::vector<wsdr::Cyw43TxPacket> store;
     // Each time round is one packet: at the last moment before it goes out, the newest sticks there are
     for (unsigned k = st.slot + 1; all; k++) {
@@ -351,7 +355,11 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
       if (port >= 0)
         ports.read();
       bool there = sticks(c);
-      safe = there && (safe || c[4] <= crsf::kMid);
+      if (!safe && there && c[4] <= crsf::kMid)
+        safe = true, calm = k + kCalm;
+      safe = safe && there;
+      if (safe && k < calm)
+        c[4] = std::min<uint16_t>(c[4], crsf::kLow);
       there = safe;
       if (last)
         c = crsf::at_rest(), there = true;

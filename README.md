@@ -54,11 +54,11 @@ It hands on what it gets as soon as it can, as an ExpressLRS module and receiver
 | of that, on the air | 10.8 | 5.9 | 3.3 | 1.5 |
 
 - There is no queue: the newest sticks are taken 0.35 ms before each packet goes out, somewhat earlier while the board is very busy. Should they not be
-  in the chip in time, the packet goes out with those of the one before: the chip has some 40 ms of packets in store, all of them made anew each time.
+  in the chip in time, the packet goes out with those of the one before: the chip has 30 to 40 ms of packets in store, all of them made anew each time.
   Once a packet has said "disarmed", none from before it goes out any more, whatever holds the board up.
 - **Timing frames:** the port the sticks come from gets CRSF frames 0x3A, five a second, as from a module. A radio with EdgeTX sends its sticks right
   before they are needed then (tried with a made radio, not with a real one).
-- AUX1 is in each packet, AUX2 to AUX8 take turns: up to 7 packets more.
+- AUX1 is in each packet, AUX2 to AUX8 take turns: up to 14 packets more.
 - **A new rate:** a receiver stays at the rate it had last, and the one tried here did not look for others within 45 s. So before it sends, the app tells it
   on the other three where to go (0.4 s). When the rate was changed it first waits until the receiver has given up the old link (4 s).
 
@@ -83,7 +83,7 @@ CRSF, 8N1, both directions, the same on both.
   controller's failsafe waits for. A receiver's first frame waits until each switch has been heard once.
 - **USB with nobody reading:** nothing is kept while no computer is connected. When one is, but no program reads the port, some 20 frames wait in the USB
   controller: a program that opens the port later should throw away what comes in the first 0.1 s.
-- **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least two a second. It begins to send when AUX1 is low. When none comes for half a
+- **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least three a second. It begins to send when AUX1 is low, and says "disarmed" for the first 0.1 s in any case. When none comes for half a
   second it stops sending; it begins again by itself once they are back **and AUX1 has been low**. The same if AUX1 goes high while the chip still starts.
   The port they come from does not get the channels back: an echo would keep them alive.
 - While receiving, what comes in is not used: there is no telemetry.

@@ -178,6 +178,89 @@ def held_up(rate, ms, bye, **at):
     r.end()
 
 
+def quick_arm(rate, ms, silence):
+    # AUX1 high right after it began, or right after the sticks came back: the first packet on the air says disarmed all the same
+    r = Radio(f"armed {ms} ms after {'a silence' if silence else 'it began'}, {rate} Hz")
+    r.say(f"rate {rate}", "mode tx")
+    if silence:
+        r.feed(SAFE, 1.5), r.feed(ARMED, 0.5), r.feed(None, 0.75)
+    t, n = r.now(), len(r.lines("state"))
+    while not silence and ["sending"] not in [l for _, l in r.lines("state")] and r.now() < t + 4:
+        os.write(r.usb, SAFE), time.sleep(0.001)
+    t = r.now()
+    if silence:
+        os.write(r.usb, SAFE)
+    time.sleep(ms * 1e-3)
+    r.feed(ARMED, 0.6)
+    a = [x for _, x in r.air(t)]
+    # (or none at all: it has seen no low AUX1 then, and waits for one)
+    r.check(not a or (a[0] == 0 and a[-1] == 1), f"AUX1 on the air: {a[:12]} .. {a[-3:]}")
+    r.end()
+
+
+def too_long():
+    r = Radio("sticks that stop coming")
+    r.say("rate 250", "mode tx")
+    r.feed(SAFE, 1.5)
+    t = r.now()
+    r.feed(None, 1.0)
+    last = max([x for x, _ in r.air()] + [x for x, _ in r.lines("sync")])
+    r.check(0.4 < last - t < 0.65, f"sent for {last - t:.2f} s more")
+    r.end()
+
+
+def input_ends():
+    r = Radio("the app is gone")
+    r.say("rate 250", "mode tx")
+    r.feed(SAFE, 1.3), r.feed(ARMED, 0.5)
+    r.p.stdin.close()
+    t = r.now()
+    r.p.wait(5)
+    r.check(r.now() - t < 1, f"ends after {r.now() - t:.1f} s")
+    time.sleep(0.05)
+    a = [x for _, x in r.air(t + 0.03)]
+    r.check(len(a) > 30 and not any(a), "its last packets do not say disarmed")
+    r.end()
+
+
+def stop_in_wait():
+    r = Radio("stopped while it waits for the receiver")
+    r.say("rate 150", "mode tx")
+    r.feed(SAFE, 1.3)
+    r.say("mode off", "rate 500", "mode tx")
+    r.feed(SAFE, 1.5)
+    r.say("mode off")
+    t = r.now()
+    r.feed(SAFE, 4.5)
+    r.check(not r.lines("begin", t - 1.4) and r.lines("state")[-1][1] == ["off"] and r.lines("state")[-1][0] < t + 0.3, "does not stop at once")
+    r.end()
+
+
+def timing():
+    # a radio that does not follow them, 20 ms a frame at 50 Hz: they say how long before they were needed its sticks came, less 0.3 ms
+    r = Radio("timing frames")
+    r.say("mode tx")
+    r.feed(SAFE, 1.2)
+    off, wrote, buf = [], 0, b""
+    for _ in range(130):
+        os.write(r.usb, SAFE)
+        wrote, end = time.monotonic(), time.monotonic() + 0.02
+        while time.monotonic() < end:
+            time.sleep(0.0003)
+            try:
+                buf = (buf + os.read(r.usb, 4096))[-256:]
+            except BlockingIOError:
+                continue
+            i = buf.find(b"\xc8\x0d\x3a")
+            if 0 <= i <= len(buf) - 15:
+                off.append((int.from_bytes(buf[i + 10:i + 14], "big", signed=True) / 1e4, 1e3 * (time.monotonic() - wrote)))
+                buf = b""
+    r.check(8 <= len(off) <= 15, f"{len(off)} in 2.6 s")
+    wrong = [x for x in off if abs(x[0] + 0.3 - x[1]) > 1.5]
+    r.check(len(wrong) <= len(off) // 4, f"what they say and what was, ms: {[(round(a, 1), round(b, 1)) for a, b in off]}")
+    r.end()
+
+
 def too_hot():
     r = Radio("too hot at the start", HOT="1")
     r.say("mode tx")
@@ -287,7 +370,8 @@ def new_phrase():
     r.end()
 
 
-tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, newest, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate]
+tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, newest, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate, too_long, input_ends, stop_in_wait, timing]
+tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True))]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True))]
 tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True))]
 threads = [threading.Thread(target=f) for f in tests]
