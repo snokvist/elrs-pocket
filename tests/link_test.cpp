@@ -375,6 +375,73 @@ static void test_keys() {
   ::close(w);
 }
 
+static void test_ear() { // what is heard, and that nothing is said twice, or that is not known
+  using app::Sound;
+  using List = std::vector<Sound>;
+  app::Ear e;
+  app::Ear::Now n;
+  const auto for_s = [&](double s) { // all that is said meanwhile
+    List l;
+    for (int i = 0; i < static_cast<int>(std::lround(100 * s)); i++)
+      for (const Sound x : e.step(n, 0.01))
+        l.push_back(x);
+    return l;
+  };
+  n.state = "searching";
+  CHECK(for_s(5).empty());
+  n.state = "locked"; // (the quality is 0 at first)
+  CHECK(for_s(1) == List{Sound::Connected});
+  n.quality = 100, n.sticks = true;
+  CHECK(for_s(3).empty()); // (disarmed: that is as expected)
+  n.aux1 = true;
+  CHECK(for_s(1) == List{Sound::Armed});
+  n.aux1 = false;
+  CHECK(for_s(1) == List{Sound::Disarmed});
+  n.aux1 = true, for_s(1);
+  n.quality = 65;
+  CHECK((for_s(25) == List{Sound::Low, Sound::Low, Sound::Low}));
+  n.quality = 40;
+  CHECK((for_s(9) == List{Sound::Critical, Sound::Critical}));
+  n.state = "searching", n.sticks = false; // lost while armed: that it is disarmed nobody knows
+  CHECK(for_s(5) == List{Sound::Lost});
+  n.state = "locked", n.quality = 100;
+  CHECK(for_s(1) == List{Sound::Recovered});
+  n.sticks = true;
+  CHECK(for_s(1) == List{Sound::Armed});
+  n.rx = false, n.state = "off", n.sticks = false, n.aux1 = false; // the other page
+  CHECK(for_s(1).empty());
+  n.state = "starting";
+  CHECK(for_s(3).empty());
+  n.state = "waiting";
+  CHECK(for_s(0.5).empty() && for_s(8) == List{Sound::NoSticks});
+  n.state = "starting", for_s(1), n.state = "waiting", n.sticks = n.aux1 = true;
+  CHECK(for_s(8) == List{Sound::Switch});
+  n.aux1 = false;
+  n.state = "sending", n.sticks = true, n.quality = 0;
+  CHECK(for_s(5) == List{Sound::Begin});
+  n.state = "waiting", n.sticks = false; // the sticks stay away
+  CHECK((for_s(5) == List{Sound::NoSticks, Sound::NoSticks}));
+  n.state = "sending", n.sticks = true, n.aux1 = true;
+  CHECK((for_s(1) == List{Sound::Begin, Sound::Armed}));
+  n.aux1 = false;
+  CHECK(for_s(0.2) == List{Sound::Disarmed});
+  n.state = "off";
+  CHECK(for_s(2) == List{Sound::End});
+  n.state = "sending", for_s(1);
+  n.state = "off", n.error = true;
+  CHECK(for_s(5) == List{Sound::Error});
+  std::vector<std::vector<short>> all;
+  const std::string words = std::string(SOURCE_DIR) + "/third_party/edgetx-sounds/";
+  for (int k = 0; k <= static_cast<int>(Sound::NoSticks); k++) {
+    const Sound x = static_cast<Sound>(k);
+    const auto w = app::tones(x);
+    CHECK(w.size() > 24000 / 10 && 2 * w.size() < 65536 && w.front() == 0 && w.back() == 0); // (in one pipe)
+    CHECK(x == Sound::Recovered || std::find(all.begin(), all.end(), w) == all.end());      // (no two alike)
+    all.push_back(w);
+    CHECK(app::word(x).empty() == (x == Sound::Begin || x == Sound::End || x == Sound::NoSticks) && (app::word(x).empty() || ::access((words + app::word(x)).c_str(), R_OK) == 0));
+  }
+}
+
 // The app on a radio program that only writes down what it is told: the rate, its key, its setting, and that nothing is sent by itself
 static void test_app() {
   const std::string d = "/tmp/elrs-pocket-test-app-" + std::to_string(::getpid()), told = d + "/told", set = d + "/.config/elrs-pocket/settings";
@@ -382,6 +449,7 @@ static void test_app() {
   const auto text = [](const std::string &f) { std::ostringstream o; return o << std::ifstream(f).rdbuf(), o.str(); };
   std::filesystem::create_directories(d + "/.config/elrs-pocket");
   script(d + "/sudo", "shift; exec \"$@\"\n");
+  script(d + "/pw-play", "case $1 in --raw) wc -c ;; *) echo \"$1\" ;; esac >> " + d + "/heard\n");
   script(d + "/radio", "while read -r l; do echo \"$l\" >> " + told + "; case \"$l\" in 'mode tx') echo 'state sending' ;; mode*) echo 'state off' ;; esac; done\n");
   ::setenv("HOME", d.c_str(), 1), ::setenv("PATH", (d + ":" + std::getenv("PATH")).c_str(), 1);
   const auto wait = [&](app::App &a, app::Input &in, const std::string &until) { // for that to be told, at the end
@@ -399,10 +467,10 @@ static void test_app() {
     std::ofstream(set) << "phrase one\nsource usb\nuart 0\nbaud 115200\nstages 4\n" << more;
     app::Settings s;
     s.load();
-    CHECK(s.rate == 50 && s.stages == 4 && s.source == "usb" && s.phrase == "one" && !s.uart);
+    CHECK(s.sound && s.rate == 50 && s.stages == 4 && s.source == "usb" && s.phrase == "one" && !s.uart);
   }
   {
-    app::App a(d + "/radio", d);
+    app::App a(d + "/radio", d, d);
     app::Input in;
     a.begin();
     CHECK(wait(a, in, "phrase one\nuart off\nsource usb\nstages 4\nrate 50\nmode rx\n"));
@@ -423,17 +491,34 @@ static void test_app() {
       a.step(in, 0.005);
     a.draw(c);
     key(a, KEY_R), key(a, KEY_V), key(a, KEY_O); // not while it sends
+    const auto heard = [&](app::App &x, double s) { // sounds played by then
+      for (int i = 0; i < s * 200; i++, ::usleep(5000))
+        x.step(in, 0.005);
+      const std::string t = text(d + "/heard");
+      return std::count(t.begin(), t.end(), '\n');
+    };
+    CHECK(heard(a, 0.3) == 1 && std::atoi(text(d + "/heard").c_str()) == static_cast<int>(2 * app::tones(app::Sound::Begin).size()));
+    key(a, KEY_M); // (this one is there while it sends)
     key(a, KEY_ESC);
     CHECK(wait(a, in, "mode tx\nmode off\n"));
     app::Settings s;
     s.load();
-    CHECK(s.rate == 250 && s.stages == 4 && s.source == "usb");
+    CHECK(s.rate == 250 && s.stages == 4 && s.source == "usb" && !s.sound);
+    app::Speaker one(std::string(SOURCE_DIR) + "/third_party/edgetx-sounds"), none(d); // a word, and without its file the tones
+    for (app::Speaker *x : {&one, &none}) {
+      x->play(app::Sound::Armed);
+      for (int i = 0; i < 40; i++, ::usleep(5000))
+        x->step(0.005);
+    }
+    CHECK(text(d + "/heard").find("edgetx-sounds/armed.wav\n" + std::to_string(2 * app::tones(app::Sound::Armed).size()) + "\n") != std::string::npos);
+    const long before = heard(a, 0);
+    CHECK(heard(a, 0.3) == before); // off: the end is not heard
   }
   std::filesystem::remove_all(d);
 }
 
 int main() {
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_ports(), test_keys(), test_app();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_ports(), test_keys(), test_ear(), test_app();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

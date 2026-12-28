@@ -46,6 +46,8 @@ void Settings::load() {
       source = v;
     else if (k == "uart")
       uart = n != 0;
+    else if (k == "sound")
+      sound = n != 0;
     else if (k == "baud" && std::find(std::begin(kBauds), std::end(kBauds), n) != std::end(kBauds))
       uart_baud = n;
     else if (k == "stages" && (n == 1 || n == 2 || n == 4 || n == 8))
@@ -59,7 +61,7 @@ std::string Settings::save() const {
   const std::string f = settings_file(), dir = f.substr(0, f.rfind('/')), part = f + ".new";
   ::mkdir(dir.substr(0, dir.rfind('/')).c_str(), 0755);
   ::mkdir(dir.c_str(), 0700);
-  const std::string all = "phrase " + phrase + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nrate " + std::to_string(rate) + "\n";
+  const std::string all = "phrase " + phrase + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nrate " + std::to_string(rate) + "\nsound " + (sound ? "1" : "0") + "\n";
   const int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   bool ok = fd >= 0 && ::fchmod(fd, 0600) == 0 && ::write(fd, all.data(), all.size()) == static_cast<ssize_t>(all.size()) && ::fsync(fd) == 0;
   std::string why = ok ? "" : std::strerror(errno);
@@ -182,6 +184,13 @@ void App::key(const Press &p, Canvas &c) {
     _esc = _t;
     return _toast.show("Esc again to exit", 1500);
   }
+  if (p.code == KEY_M) { // (while it sends, too: this tells the radio nothing)
+    _set.sound = !_set.sound;
+    if (!_set.sound)
+      _speaker.quiet();
+    const std::string w = _set.save();
+    return _toast.show(!w.empty() ? "not kept: " + w : _set.sound ? "sounds on" : "sounds off");
+  }
   if (on_air && _set.source == "keys")
     _keys.press(p); // (its letters are none of those below)
   if (on_air && (p.code == KEY_TAB || p.code == KEY_P || p.code == KEY_O || p.code == KEY_V || p.code == KEY_R || p.code == KEY_U || p.code == KEY_B))
@@ -227,9 +236,19 @@ void App::key(const Press &p, Canvas &c) {
     _toast.show("not kept: " + w, 4000);
 }
 
+void App::hear(double dt) {
+  Ear::Now n;
+  n.rx = _page == Page::Rx, n.state = _radio.state, n.error = !_radio.error.empty(), n.sticks = _radio.sticks, n.aux1 = _radio.ch[4] > 992, n.quality = _radio.link.quality;
+  for (const Sound s : _ear.step(n, dt))
+    if (_set.sound)
+      _speaker.play(s);
+  _speaker.step(dt);
+}
+
 void App::step(const Input &in, double dt) {
   _t += dt;
   _radio.update();
+  hear(dt);
   if (!sending())
     return _keys.reset();
   if (in.lost() && _set.source == "keys") // nobody could disarm it any more
@@ -296,7 +315,7 @@ void App::draw(Canvas &c) {
     const int y = draw_wrapped(c, 16, 30, kScreenW - 32, a, kText, 118);
     draw_wrapped(c, 16, y + 4, kScreenW - 32, b, kDim, 118);
   };
-  std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = "U UART on/off  B its baud rate";
+  std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = std::string("U UART on/off  B its baud rate  M sounds ") + (_set.sound ? "off" : "on");
   char b[64];
   if (_typing) {
     draw_box(c, 8, 24, kScreenW - 16, 96);

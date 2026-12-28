@@ -12,13 +12,14 @@
 #include "draw.h"
 #include "input.h"
 #include "radio.h"
+#include "sound.h"
 
 namespace app {
 
 struct Settings { // ~/.config/elrs-pocket/settings, for its owner's eyes only: the phrase is in it
   std::string phrase, source = "keys";
   int uart_baud = 420000, stages = 2, rate = 50; // rate: packets a second, to send
-  bool uart = true;
+  bool uart = true, sound = true;
   void load();
   std::string save() const; // what failed, or ""
 };
@@ -40,7 +41,7 @@ private:
 
 class App {
 public:
-  App(std::string radio, std::string shots) : _command(std::move(radio)), _shots(std::move(shots)) {}
+  App(std::string radio, std::string shots, std::string words) : _speaker(std::move(words)), _command(std::move(radio)), _shots(std::move(shots)) {} // words: speaker's folder
   void begin();
   void key(const Press &p, Canvas &c);
   void step(const Input &in, double dt); // some 100 times a second
@@ -53,12 +54,15 @@ private:
   RadioClient _radio;
   KeySticks _keys;
   Toast _toast;
+  Ear _ear;
+  Speaker _speaker;
   std::string _command, _shots, _typed, _line;
   bool _typing = false, _ended = false;
   double _t = 0, _esc = -10, _told = 0;
 
   bool sending() const { return _page == Page::Tx && _radio.running() && _radio.state != "off" && _radio.error.empty(); }
   void go(Page p);
+  void hear(double dt);
   void orders();         // all of them, to a radio program that has just been started
   void changed();        // the settings
   void typing(const Press &p);

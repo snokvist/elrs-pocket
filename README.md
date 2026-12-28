@@ -22,6 +22,7 @@ The board has no Wi-Fi while the app runs; it comes back some 5 s after. The fir
 | Tab | the other page |
 | P | another phrase |
 | U, B | the UART on or off; its baud rate (420000, 400000, 115200, 921600) |
+| M | sounds on or off, while it sends too |
 | Esc Esc | leave |
 | Fn+P | a picture of the screen, into the home folder |
 | **TRANSMIT** | |
@@ -40,6 +41,24 @@ With the sticks from the keys, while it sends:
 | Enter, held for a second, throttle at 0 | **armed** (AUX1) |
 | Space | **disarmed, throttle at 0, at once** |
 | 2 3 4 | AUX2, AUX3, AUX4 |
+
+## Sounds
+
+As with a radio in the hands, by the board's own speaker (its volume: the board's settings). The words are EdgeTX's own.
+
+| | |
+|---|---|
+| "telemetry connected", "telemetry recovered" | RECEIVE: the radio's link is there, or there again |
+| "telemetry lost" | the link is lost |
+| "RF signal low", "RF signal critical" | link quality under 70 % (each 10 s), under 50 % (each 5 s) |
+| "armed", "disarmed" | AUX1 |
+| two tones up, two down | TRANSMIT: on the air, off the air |
+| "switch warning" | told to send, but AUX1 is on: it waits until that is off |
+| two long tones down | no sticks come in |
+| "warning" | an error; the page says which |
+
+"Disarmed" is said only when it comes over the air: a link lost while armed says "lost" and no more. Whether the receiver hears this transmitter
+is not known without telemetry, so there is no word for it yet.
 
 ## Delay
 
