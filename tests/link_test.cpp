@@ -96,8 +96,8 @@ static void test_packets() {
 }
 
 static void test_rates() { // what differs from one rate to the next
-  const std::array<int, 4> rate = {50, 150, 250, 500}, number = {9, 7, 6, 4}, sf = {8, 7, 6, 5};
-  for (size_t i = 0; i < 4; i++) {
+  const std::array<int, 6> rate = {50, 100, 150, 250, 333, 500}, number = {9, 8, 7, 6, 5, 4}, sf = {8, 7, 7, 6, 5, 5};
+  for (size_t i = 0; i < 6; i++) {
     Packer pack("cardputer bench a", rate[i]);
     const Mode &m = pack.mode();
     const auto h = pack.head();
@@ -109,7 +109,7 @@ static void test_rates() { // what differs from one rate to the next
       CHECK((static_cast<int16_t>(h[j] >> 16 & 0xfffc) + static_cast<int16_t>(turned[j] >> 16 & 0xfffc)) % (4 << sf[i]) == 0);
     }
     CHECK((h[2] & 0xffff) == 53248u >> sf[i] && h[2] >> 16 == 65536 / (h[2] & 0xffff) - 1);
-    uint8_t b[kBytes], back[kBytes];
+    uint8_t b[kFullBytes], back[kFullBytes];
     Packer::Packet p;
     int syncs = 0;
     for (unsigned k = 0; k < static_cast<unsigned>(80 * m.hop_every); k++) {
@@ -117,17 +117,17 @@ static void test_rates() { // what differs from one rate to the next
       std::vector<int> sy;
       for (int j = 0; j < m.payload_syms; j++)
         sy.push_back(static_cast<int>(p[static_cast<size_t>(1 + j / 4)] >> (8 * (j % 4)) & 255));
-      CHECK(bytes_from_symbols(sy.data(), m, back) && std::equal(b, b + kBytes, back));
+      CHECK(bytes_from_symbols(sy.data(), m, back) && std::equal(b, b + m.bytes, back));
       if (packet_type(b) == kSync) {
         syncs++;
-        CHECK(b[3] >> 4 == number[i] && b[2] == (k & 255));
+        CHECK(b[3] >> 4 == number[i] && b[2] == (k & 255) && (b[3] & 1) == !is_full(rate[i]));
       }
     }
     CHECK(syncs == m.hop_every / 2);
   }
   bool threw = false;
   try {
-    Packer("x", 100);
+    Packer("x", 200);
   } catch (const std::exception &) {
     threw = true;
   }
@@ -136,6 +136,53 @@ static void test_rates() { // what differs from one rate to the next
   const crsf::Frame f = crsf::timing_frame(0.004, -0.0001);
   const uint8_t want[14] = {0xC8, 13, 0x3A, 0xEA, 0xEE, 0x10, 0, 0, 0x9C, 0x40, 0xFF, 0xFF, 0xFC, 0x18};
   CHECK(f.size() == 15 && std::equal(want, want + 14, f.begin()));
+}
+
+static void test_full() { // packets of 13 bytes, there and back; and what other transmitters send: 12 and 16 channels
+  std::mt19937 rng(3);
+  Packer pack("cardputer bench a", 333);
+  const Uid uid = uid_of_phrase("cardputer bench a");
+  Unpacker un;
+  crsf::Channels in, out;
+  uint8_t b[kFullBytes], as8[kBytes];
+  Packer::Packet p;
+  for (unsigned k = 0; k < 500; k++) {
+    for (auto &v : in)
+      v = static_cast<uint16_t>(rng() % 2048);
+    pack.packet(k, in, b, p);
+    CHECK(from_full(b, as8) == link_seed(uid) && crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)) == (b[11] | b[12] << 8));
+    if (packet_type(b) != kSticks)
+      continue;
+    CHECK(un.full(b, false, out) && (out[4] == crsf::kHigh) == (in[4] > crsf::kMid));
+    for (const size_t i : {0, 1, 2, 3, 5, 6, 7, 8})
+      CHECK(out[i] == (in[i] & ~1));
+  }
+  // channel n has the value 100 + n in what follows
+  const auto four = [&](size_t at, int first) {
+    uint64_t w = 0;
+    for (int i = 0; i < 4; i++)
+      w |= static_cast<uint64_t>(100 + first + i) << (10 * i);
+    for (size_t j = 0; j < 5; j++)
+      b[at + j] = static_cast<uint8_t>(w >> (8 * j));
+  };
+  for (const bool sixteen : {false, true}) {
+    un.forget();
+    b[0] = 0xC0, four(1, sixteen ? 8 : 0), four(6, sixteen ? 12 : 9);
+    CHECK(!un.full(b, sixteen, out)); // (the other half is not known yet)
+    b[0] = 0x80, four(1, 0), four(6, sixteen ? 4 : 5);
+    CHECK(un.full(b, sixteen, out));
+    for (int i = 0; i < (sixteen ? 16 : 13); i++)
+      CHECK(out[static_cast<size_t>(i)] == (!sixteen && i == 4 ? crsf::kHigh : 2 * (100 + i)));
+  }
+  un.forget(); // what this rate does not send is at rest then, not where another rate left it
+  for (auto &v : in)
+    v = crsf::kHigh;
+  unsigned n = 1;
+  for (pack.packet(n, in, b, p); packet_type(b) != kSticks; n++)
+    pack.packet(n + 1, in, b, p);
+  CHECK(un.full(b, false, out));
+  for (size_t i = 9; i < 16; i++)
+    CHECK(out[i] == crsf::at_rest()[i]);
 }
 
 static void test_wide() { // "wide" switches: which one it is, the packet counter says
@@ -237,7 +284,7 @@ static void test_app() {
   app::Canvas c(app::kScreenW, app::kScreenH);
   const auto key = [&](app::App &a, int code) { a.key({code, 0, false}, c); };
   // Settings from before there were rates, and one that is none
-  for (const char *more : {"", "rate 100\n"}) {
+  for (const char *more : {"", "rate 200\n"}) {
     std::ofstream(set) << "phrase one\nsource usb\nuart 0\nbaud 115200\nstages 4\n" << more;
     app::Settings s;
     s.load();
@@ -251,7 +298,7 @@ static void test_app() {
     key(a, KEY_R); // (nothing to choose while receiving)
     key(a, KEY_TAB);
     CHECK(wait(a, in, "mode rx\nmode off\n"));
-    for (const int rate : {150, 250, 500, 50, 150, 250}) {
+    for (const int rate : {100, 150, 250, 333, 500, 50, 100, 150, 250}) {
       key(a, KEY_R);
       CHECK(wait(a, in, "rate " + std::to_string(rate) + "\n"));
       app::Settings s;
@@ -275,7 +322,7 @@ static void test_app() {
 }
 
 int main() {
-  test_crsf(), test_packets(), test_rates(), test_wide(), test_ports(), test_keys(), test_app();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_ports(), test_keys(), test_app();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

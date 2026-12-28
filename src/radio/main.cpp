@@ -4,7 +4,7 @@
 //   elrs-radio [--usb TTY] [--uart TTY] [--dry]
 //   in, lines:  "phrase TEXT"   first of all
 //               "mode off|rx|tx"
-//               "source keys|usb|uart", "stages 1|2|4|8", "rate 50|150|250|500"   the transmitter's; they count from the next "mode tx" on
+//               "source keys|usb|uart", "stages 1|2|4|8", "rate 50|100|150|250|333|500"   the transmitter's; they count from the next "mode tx" on
 //               "keys CH1 CH2 CH3 CH4 AUX"   0..1023 each; AUX: bit 0 AUX1 .. bit 7 AUX8. At least 3 a second, or it stops sending
 //               "uart off|BAUD"
 //               the end of the input is the end of the program
@@ -229,7 +229,8 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
         continue;
       last = s;
       crsf::Channels ch;
-      if (s.type != kSticks || !unpack.packet(s.bytes, s.nonce, st.tlm_ratio, seed, ch))
+      const bool full = mode_for(st.rate_hz)->bytes == kFullBytes; // (its bytes are not all in s.bytes, nor is what kind it is)
+      if (full ? packet_type(s.full) != kSticks || !unpack.full(s.full, st.switches, ch) : s.type != kSticks || !unpack.packet(s.bytes, s.nonce, st.tlm_ratio, seed, ch))
         continue;
       // 15 and 16 as ExpressLRS's receivers have them: quality 0 to 100 %, level -117 to -50 dBm
       ch[12] = ch[13] = crsf::kMid;
@@ -282,7 +283,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
   // In store on the chip beyond the next one: 30 to 40 ms, for when this CPU is held up. A module goes on with its last sticks then too
   const unsigned kAhead = std::clamp(static_cast<unsigned>(std::ceil(0.03 / slot)), 2u, 20u);
   const unsigned kGoodbye = static_cast<unsigned>(0.3 / slot); // packets that say disarmed, before it goes off the air
-  uint8_t bytes[kBytes];
+  uint8_t bytes[kFullBytes];
   Packer::Packet p;
   before_others(kPackets);
   while (on(Doing::Tx, turn)) {
@@ -296,7 +297,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
       break;
     std::puts("state starting");
     // A receiver waits at the rate it had last, and some never look at the others. So, as a module does when its rate is changed, it is told on
-    // that one where to go: on all the others, as it is not known which. Some 0.4 s; one that is there already does not notice
+    // that one where to go: on all the others, as it is not known which. Some 0.5 s; one that is there already does not notice
     // (While it still follows the old rate through its hops it would not hear that: up to 4 s after the last packet)
     static double over = -1e9;
     static int before = 0;
@@ -308,7 +309,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
       sleep_ms(20);
     wsdr::Cyw43Tx tx;
     bool begun = false;
-    for (const int other : {50, 150, 250, 500}) {
+    for (const int other : kRates) {
       if (other == rate || (begun && !on(Doing::Tx, turn)))
         continue;
       Packer there(phrase, other);
@@ -425,7 +426,7 @@ void order(const std::string &l, Ports &ports) {
       g_orders.source = v;
     else if (const int n = std::atoi(v.c_str()); what == "stages" && (n == 1 || n == 2 || n == 4 || n == 8))
       g_orders.stages = n;
-    else if (what == "rate" && (n == 50 || n == 150 || n == 250 || n == 500))
+    else if (what == "rate" && std::find(std::begin(kRates), std::end(kRates), n) != std::end(kRates))
       g_orders.rate = n;
   }
 }

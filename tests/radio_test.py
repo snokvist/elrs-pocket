@@ -334,32 +334,31 @@ def count():
     r.end()
 
 
-def newest():
+def newest(rate):
     # like a radio's module: a packet has the sticks of the last moment, at every rate, and the radio is told when that is
-    for rate in (50, 250):
-        r = Radio(f"the newest sticks, {rate} Hz")
-        r.say(f"rate {rate}", "mode tx")
-        r.feed(SAFE, 1)
-        late = []
-        for i in range(12):
-            r.feed(SAFE, 0.05 + i * 0.0017)
-            t = r.now()
-            r.feed(ARMED, 0.09)
-            on = [a for a, x in r.air(t) if x]
-            late.append(on[0] - t if on else 9)
-        slot = 1 / rate
-        # (a sync packet can lie between, and other programs run here too: not the slowest)
-        r.check(sorted(late)[8] < slot + 0.006, f"old sticks: {[round(1e3 * x, 1) for x in late]} ms")
+    r = Radio(f"the newest sticks, {rate} Hz")
+    r.say(f"rate {rate}", "mode tx")
+    r.feed(SAFE, 1)
+    late = []
+    for i in range(12):
+        r.feed(SAFE, 0.05 + i * 0.0017)
         t = r.now()
-        r.feed(SAFE, 0.5)
-        n = len(r.air(t)) + len(r.lines("sync", t))
-        r.check(abs(n - 0.5 * rate) < 0.04 * rate + 2, f"{n} packets in half a second")
-        # before it began, it told receivers at each other rate where to go
-        told = {(int(l[2]), int(l[4])) for _, l in r.lines("sync") if len(l) > 2}
-        r.check(told == {({50: 9, 250: 6}[rate], x) for x in {50, 150, 250, 500} - {rate}}, f"does not announce its rate: {told}")
-        i = r.back.find(b"\xc8\x0d\x3a\xea\xee\x10")
-        r.check(i >= 0 and int.from_bytes(r.back[i + 6:i + 10], "big") == 10_000_000 // rate, "the radio is not told when")
-        r.end()
+        r.feed(ARMED, 0.09)
+        on = [a for a, x in r.air(t) if x]
+        late.append(on[0] - t if on else 9)
+    slot = 1 / rate
+    # (a sync packet can lie between, and other programs run here too: not the slowest)
+    r.check(sorted(late)[8] < slot + 0.006, f"old sticks: {[round(1e3 * x, 1) for x in late]} ms")
+    t = r.now()
+    r.feed(SAFE, 0.5)
+    n = len(r.air(t)) + len(r.lines("sync", t))
+    r.check(abs(n - 0.5 * rate) < 0.04 * rate + 2, f"{n} packets in half a second")
+    # before it began, it told receivers at each other rate where to go
+    told = {(int(l[2]), int(l[4])) for _, l in r.lines("sync") if len(l) > 2}
+    r.check(told == {({50: 9, 100: 8, 250: 6, 333: 5}[rate], x) for x in {50, 100, 150, 250, 333, 500} - {rate}}, f"does not announce its rate: {told}")
+    i = r.back.find(b"\xc8\x0d\x3a\xea\xee\x10")
+    r.check(i >= 0 and int.from_bytes(r.back[i + 6:i + 10], "big") == {50: 200000, 100: 100000, 250: 40000, 333: 30030}[rate], "the radio is not told when")
+    r.end()
 
 
 def in_turns():
@@ -383,11 +382,12 @@ def new_phrase():
     r.end()
 
 
-tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, newest, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate, too_long, input_ends, stop_in_wait, timing]
+tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate, too_long, input_ends, stop_in_wait, timing]
 tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
-tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True))]
-tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True))]
-tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True))]
+tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True), (333, 0, False), (100, 4, False), (333, 2, True))]
+tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]
+tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]
+tests += [lambda q=q: newest(q) for q in (50, 100, 250, 333)]
 threads = [threading.Thread(target=f) for f in tests]
 for t in threads:
     t.start()

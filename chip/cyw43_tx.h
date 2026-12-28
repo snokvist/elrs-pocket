@@ -17,8 +17,8 @@
 namespace wsdr {
 
 // What all packets of a link have in common, and one packet: tx/tx.c says what the words are. src/radio/packet.h makes them
-using Cyw43TxHead = std::array<uint32_t, 40>;
-using Cyw43TxPacket = std::array<uint32_t, 9>;
+using Cyw43TxHead = std::array<uint32_t, 40>; // (at most 32 symbols)
+using Cyw43TxPacket = std::array<uint32_t, 12>;
 
 struct Cyw43TxConfig {
   std::vector<int> los_mhz;    // up to 80 oscillator frequencies, 2398 to 2480; a packet names one by its place

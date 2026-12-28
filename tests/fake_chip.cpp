@@ -46,8 +46,8 @@ int aux1(uint32_t p) {
   std::vector<int> sy;
   for (uint32_t i = 0; i < mem(kHead + 4); i++)
     sy.push_back(static_cast<int>(mem(p + 4 + i / 4 * 4) >> (8 * (i % 4)) & 255));
-  uint8_t b[kBytes];
-  return m && bytes_from_symbols(sy.data(), *m, b) && packet_type(b) == kSticks ? b[6] >> 7 : -1;
+  uint8_t b[kFullBytes];
+  return m && bytes_from_symbols(sy.data(), *m, b) && packet_type(b) == kSticks ? b[m->bytes == kFullBytes ? 0 : 6] >> 7 : -1;
 }
 
 // k: the slot. The newest version of its packet, if there is one
@@ -63,22 +63,24 @@ void send(uint32_t k) {
   std::vector<int> sy;
   for (uint32_t i = 0; i < mem(kHead + 4); i++)
     sy.push_back(static_cast<int>(mem(p + 4 + i / 4 * 4) >> (8 * (i % 4)) & 255));
-  uint8_t b[kBytes];
+  uint8_t b[kFullBytes];
   if (!bytes_from_symbols(sy.data(), m, b))
     return void(SAY("garbage %u\n", k));
-  if (packet_type(b) == kSync && b[3] >> 4 != (rate == 50 ? 9 : rate == 150 ? 7 : rate == 250 ? 6 : 4))
+  if (packet_type(b) == kSync && b[3] >> 4 != (rate == 50 ? 9 : rate == 100 ? 8 : rate == 150 ? 7 : rate == 250 ? 6 : rate == 333 ? 5 : 4))
     return void(SAY("sync %u to %d at %d\n", k, b[3] >> 4, rate));
   if (packet_type(b) == kSync)
     return void(SAY("%s %u\n", b[2] == (k & 255) ? "sync" : "stale", k));
   int s[4];
   sticks_of(b, s);
-  if ((b[6] >> 3 & 7) != static_cast<int>(k % 7))
+  const bool full = m.bytes == kFullBytes;
+  if (!full && (b[6] >> 3 & 7) != static_cast<int>(k % 7))
     SAY("stale %u\n", k);
-  SAY("air %u %d %d\n", k, b[6] >> 7, s[2]);
+  const int aux1 = b[full ? 0 : 6] >> 7;
+  SAY("air %u %d %d\n", k, aux1, s[2]);
   static int armed = 0;
-  if (armed && !(b[6] >> 7) && given("HELD_UP") && !std::getenv("HELD_AT"))
+  if (armed && !aux1 && given("HELD_UP") && !std::getenv("HELD_AT"))
     g_hold = true;
-  armed = b[6] >> 7;
+  armed = aux1;
 }
 
 void cpu() {
