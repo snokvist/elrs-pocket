@@ -18,7 +18,7 @@ namespace app {
 namespace {
 constexpr size_t kLongest = 128; // of a phrase
 constexpr int kBauds[] = {420000, 400000, 115200, 921600};
-constexpr int kRates[] = {50, 150, 250, 500};
+constexpr int kRates[] = {50, 100, 150, 250, 333, 500};
 
 std::string settings_file() {
   const char *home = std::getenv("HOME");
@@ -311,7 +311,7 @@ void App::draw(Canvas &c) {
     message(_radio.error, "");
     k1 = "Enter again  Tab other page  Esc Esc exit";
   } else if (rx && s != "locked") {
-    s == "searching" ? message("Listening for the radio...", "ExpressLRS 3.x, 2.4 GHz, 50, 150 or 250 Hz. Take the battery out of anything else that is bound to it.")
+    s == "searching" ? message("Listening for the radio...", "ExpressLRS 3.x, 2.4 GHz, 50 to 500 Hz. Take the battery out of anything else that is bound to it.")
                      : message("Turning the board's Wi-Fi chip into a radio...", "The board has no Wi-Fi until this app is left.");
   } else if (rx) {
     draw_sticks(c);

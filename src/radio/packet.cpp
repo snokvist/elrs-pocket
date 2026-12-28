@@ -45,16 +45,61 @@ bool Unpacker::packet(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed,
 }
 
 namespace {
-const Mode &short_mode(int rate_hz) {
+const Mode &the_mode(int rate_hz) {
   const Mode *m = mode_for(rate_hz);
-  if (!m || m->bytes != kBytes)
+  if (!m || std::find(std::begin(kRates), std::end(kRates), rate_hz) == std::end(kRates))
     throw std::runtime_error("not a rate this transmitter has");
   return *m;
 }
-int number_of(int rate_hz) { return rate_hz == 500 ? 4 : rate_hz == 250 ? 6 : rate_hz == 150 ? 7 : 9; } // ExpressLRS's, in sync packets
+int number_of(int rate_hz) { return rate_hz == 500 ? 4 : rate_hz == 333 ? 5 : rate_hz == 250 ? 6 : rate_hz == 150 ? 7 : rate_hz == 100 ? 8 : 9; } // ExpressLRS's, in sync packets
 } // namespace
 
-Packer::Packer(const std::string &phrase, int rate_hz) : _m(short_mode(rate_hz)), _uid(uid_of_phrase(phrase)), _seed(link_seed(_uid)), _seq(hop_sequence(_uid)) {
+// So many packets of the first set in a row: there is no second one. (A weak link loses many. With 16 channels the next of the second set ends it)
+constexpr unsigned kRow = 24, kRow16 = 12;
+constexpr unsigned kFirst = 8, kBoth = 4; // so many packets before the first is handed on: only one set seen, or both
+
+void Unpacker::sync(bool sixteen) {
+  _told = sixteen != _sixteen ? _told + 1 : 0;
+  if (!_sixteen && _row >= kRow) // it had 12 channels, and has 8 now
+    _known &= ~(2u << 8), std::copy_n(crsf::at_rest().begin() + 9, 4, _ch.begin() + 9);
+  if (_doubt)
+    _row = 0;
+  _doubt = _both = false;
+}
+
+bool Unpacker::full(const uint8_t *b, bool sixteen, Channels &out) {
+  // Two times four channels of 10 bits, the whole of CRSF's 11 without the last bit; byte 0: 0x40 the second set, 0x80 AUX1
+  if (sixteen != _sixteen) {
+    if (_known && _told < 2) // (as ExpressLRS's receivers: another model's sync packets come before its sticks do)
+      return false;
+    forget(), _sixteen = sixteen;
+  }
+  const bool second = b[0] & 0x40, high1 = b[0] & 0x80;
+  const size_t low = sixteen && second ? 8 : 0, high = sixteen ? low + 4 : second ? 9 : 5;
+  int s[4], t[4];
+  sticks_of(b, s), sticks_of(b + 5, t); // (bytes 1 to 5, and 6 to 10)
+  // Has the radio been set to another number of channels? Read the old way, AUX2 would be AUX1, or channels 9 to 12 the sticks. With 16 AUX1 is there
+  // twice, and must be the same; and the sets take turns, or there is but one.
+  if (sixteen ? !second && (high1 ? t[0] < 496 : t[0] > 496) : second && !_both && _row >= kRow)
+    _doubt = true;
+  const bool alone = sixteen && !second && _row >= kRow16;
+  _row = second ? 0 : _row + 1, _both |= second;
+  if (_doubt || alone)
+    return false;
+  for (size_t i = 0; i < 4; i++)
+    _ch[low + i] = static_cast<uint16_t>(s[i] << 1), _ch[high + i] = static_cast<uint16_t>(t[i] << 1);
+  _ch[4] = high1 ? kHigh : kLow; // (with 16 channels its 10 bits are there too, but in one set only, and they could be AUX2's of 8 channels)
+  _known |= second ? 2u << 8 : 1u << 8;
+  _heard++;
+  out = _ch;
+  if (!sixteen && _known >> 8 != 3)
+    out[12] = kMid; // (8 channels: there is none)
+  // That there are only 8 no packet says: some are waited for, in case that there are 12 and the other set was lost. And with both sets known a few
+  // as well: another model's sync packets can come before the last one's sticks have ended
+  return _known >> 8 == 3 ? _heard >= kBoth : !sixteen && _heard >= kFirst;
+}
+
+Packer::Packer(const std::string &phrase, int rate_hz) : _m(the_mode(rate_hz)), _uid(uid_of_phrase(phrase)), _seed(link_seed(_uid)), _seq(hop_sequence(_uid)) {
   for (const uint8_t ch : _seq)
     if (!_los.count(ch))
       _los[ch] = static_cast<int>(_order.size()), _order.push_back(2398 + ch);
@@ -63,30 +108,47 @@ Packer::Packer(const std::string &phrase, int rate_hz) : _m(short_mode(rate_hz))
 void Packer::packet(unsigned k, const Channels &c, uint8_t *b, Packet &p) {
   const unsigned hop = static_cast<unsigned>(_m.hop_every), index = k / hop % kHopLength;
   const int ch = _seq[index];
-  std::fill(b, b + kBytes, uint8_t{0});
-  if (ch == kSyncChannel && k % 2 == 0) { // (at four packets a hop two of them, as a module without telemetry does: it is found sooner)
-    const uint8_t y[kBytes] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>(number_of(_m.rate_hz) << 4 | 0 << 1 | 1), _uid[3], _uid[4], _uid[5], 0}; // no telemetry, "hybrid"
-    std::copy(y, y + kBytes, b);
-  } else {
+  std::fill(b, b + _m.bytes, uint8_t{0});
+  const auto four = [&](size_t first, uint8_t *to, auto &&ten) { // channels of 10 bits, the low bits first
     uint64_t w = 0;
     for (size_t i = 0; i < 4; i++)
-      w |= static_cast<uint64_t>(stick_to(c[i])) << (10 * i);
+      w |= static_cast<uint64_t>(ten(c[first + i])) << (10 * i);
     for (int j = 0; j < 5; j++)
-      b[1 + j] = static_cast<uint8_t>(w >> (8 * j));
+      to[j] = static_cast<uint8_t>(w >> (8 * j));
+  };
+  if (ch == kSyncChannel && k % 2 == 0) { // (at four packets a hop two of them, as a module without telemetry does: it is found sooner)
+    sync(b, static_cast<uint8_t>(index), k, _m.rate_hz);
+  } else if (is_full(_m.rate_hz)) {
+    const auto half = [](int v) { return std::clamp(v, 0, 2047) >> 1; };
+    b[0] = c[4] > kMid ? 0x80 : 0;
+    four(0, b + 1, half), four(5, b + 6, half);
+  } else {
+    four(0, b + 1, stick_to);
     const unsigned turn = k % 7;
     b[6] = static_cast<uint8_t>((c[4] > kMid) << 7 | turn << 3 | static_cast<unsigned>(turn == 6 ? to_n(c[11], 16) : to_3(c[5 + turn])));
   }
   words(b, ch, p);
 }
 
+// (7 bytes: the last switch mode bit is "hybrid"; at the "Full" rates 0, which is 8 channels)
+void Packer::sync(uint8_t *b, uint8_t index, unsigned k, int rate_hz) const {
+  const uint8_t y[7] = {kSync, index, static_cast<uint8_t>(k), static_cast<uint8_t>(number_of(rate_hz) << 4 | 0 << 1 | !is_full(rate_hz)), _uid[3], _uid[4], _uid[5]};
+  std::copy(y, y + 7, b);
+}
+
 void Packer::announce(unsigned k, int rate_hz, Packet &p) {
-  uint8_t b[kBytes] = {kSync, 0, static_cast<uint8_t>(k), static_cast<uint8_t>(number_of(short_mode(rate_hz).rate_hz) << 4 | 0 << 1 | 1), _uid[3], _uid[4], _uid[5], 0};
+  uint8_t b[kFullBytes] = {0};
+  sync(b, 0, k, the_mode(rate_hz).rate_hz);
   words(b, kSyncChannel, p);
 }
 
 void Packer::words(uint8_t *b, int ch, Packet &p) {
-  set_crc(b, _seed);
-
+  if (_m.bytes == kFullBytes) { // (its CRC takes all 16 bits of the link's seed)
+    const uint16_t c = crc16(b, kFullBytes - 2, static_cast<uint16_t>((_uid[4] << 8 | _uid[5]) ^ 3));
+    b[11] = static_cast<uint8_t>(c), b[12] = static_cast<uint8_t>(c >> 8);
+  } else {
+    set_crc(b, _seed);
+  }
   std::vector<int> sy;
   symbols_from_bytes(b, _m, sy);
   p.fill(0), p[0] = static_cast<uint32_t>(_los.at(ch));

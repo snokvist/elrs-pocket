@@ -33,7 +33,7 @@ Cyw43Tx::~Cyw43Tx() {
 }
 
 bool Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first) {
-  if (c.los_mhz.empty() || c.los_mhz.size() > 80 || c.tones.size() != 8192 || c.picks.size() != 4992 || first.empty() || first.size() > kRing || c.head[0] > 32 || c.head[1] > 32 ||
+  if (c.los_mhz.empty() || c.los_mhz.size() > 80 || c.tones.size() != 8192 || c.picks.size() != 4992 || first.empty() || first.size() > kRing || c.head[0] > 32 || c.head[1] > 44 ||
       (c.stages != 1 && c.stages != 2 && c.stages != 4 && c.stages != 8))
     throw std::runtime_error("Cyw43TxConfig: not a transmitter's");
   for (const int f : c.los_mhz)

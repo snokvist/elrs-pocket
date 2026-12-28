@@ -43,7 +43,7 @@ target_link_libraries(follow_test PRIVATE elrs)
 add_test(NAME follow COMMAND follow_test)
 # The radio program on a chip that is only memory
 add_executable(fake-radio src/radio/main.cpp chip/cyw43_tx.cpp tests/fake_chip.cpp)
-target_include_directories(fake-radio PRIVATE chip)
+target_include_directories(fake-radio PRIVATE chip third_party/fpvnow/tests)
 target_link_libraries(fake-radio PRIVATE link Threads::Threads)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
