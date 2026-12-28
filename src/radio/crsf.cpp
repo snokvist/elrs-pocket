@@ -2,6 +2,7 @@
 #include "crsf.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace crsf {
 namespace {
@@ -37,6 +38,16 @@ Frame link_frame(const Link &l) {
   const int r = l.rate_hz, mode = r == 50 ? 2 : r == 100 ? 3 : r == 150 ? 5 : r == 250 ? 7 : r == 500 ? 9 : 0;
   // up: rssi 1, rssi 2, quality, snr (not known: 0), antenna, mode, power (not known: 0); down: none, there is no way back
   return frame(0x14, {rssi, 0, q, 0, 0, static_cast<uint8_t>(mode), 0, 0, 0, 0});
+}
+
+Frame timing_frame(double period_s, double early_s) {
+  std::vector<uint8_t> p{0xEA, 0xEE, 0x10}; // to the radio, from the module: "timing"; then both in 0.1 us, the high byte first
+  for (const double s : {period_s, early_s}) {
+    const uint32_t v = static_cast<uint32_t>(static_cast<int32_t>(std::lround(s * 1e7)));
+    for (int i = 24; i >= 0; i -= 8)
+      p.push_back(static_cast<uint8_t>(v >> i));
+  }
+  return frame(0x3A, p);
 }
 
 bool Parser::feed(const uint8_t *b, size_t n, Channels &out) {

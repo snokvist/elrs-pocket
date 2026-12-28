@@ -25,6 +25,10 @@ using Frame = std::vector<uint8_t>;
 Frame channels_frame(const Channels &c); // 26 bytes, type 0x16
 Frame link_frame(const Link &l);         // type 0x14: what a receiver tells a flight controller about the link
 
+// What a radio's module tells the radio, so that its sticks come right before they are needed: a frame each period_s; the last one
+// came early_s before its time (negative: late)
+Frame timing_frame(double period_s, double early_s);
+
 // Bytes as they come, to the channels in them. Bad checksums and other frames are skipped.
 class Parser {
 public:

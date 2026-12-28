@@ -151,14 +151,18 @@ uint32_t Cyw43Chip::get(uint32_t addr) {
   return v;
 }
 
+void Cyw43Chip::block(std::vector<Op> &o, uint32_t addr, const void *data, size_t bytes) {
+  const size_t at = o.size() + 1;
+  o.push_back({kBlock, addr, static_cast<uint32_t>((bytes + 3) & ~size_t{3})});
+  o.resize(at + (o[at - 1].val + sizeof(Op) - 1) / sizeof(Op));
+  std::memcpy(&o[at], data, bytes);
+}
+
 void Cyw43Chip::put(uint32_t addr, const void *data, size_t bytes) {
-  std::vector<uint32_t> w((bytes + 3) / 4);
-  std::memcpy(w.data(), data, bytes);
-  std::vector<Op> o;
-  for (size_t i = 0; i < w.size(); i++) {
-    o.push_back({kWrite32, addr + static_cast<uint32_t>(4 * i), w[i]});
-    if (o.size() == 1024 || i + 1 == w.size())
-      ops(o), o.clear();
+  for (size_t i = 0; i < bytes; i += 2048) {
+    std::vector<Op> o;
+    block(o, addr + static_cast<uint32_t>(i), static_cast<const char *>(data) + i, std::min<size_t>(2048, bytes - i));
+    ops(o);
   }
 }
 

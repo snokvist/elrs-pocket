@@ -7,7 +7,8 @@ The M5Stack Cardputer Zero as an **ExpressLRS receiver and transmitter**, by its
 - On both pages the channels go out on **two serial ports at once**: the right USB-C port, where a computer sees a serial port, and the UART on
   the Grove port. (When sticks come in by one of them, they go out by the other only.)
 
-It needs nothing but the board: no wsdr-pocket, no waybeam-sdr. ExpressLRS 3.x, 2.4 GHz, **50 Hz**.
+It needs nothing but the board: no wsdr-pocket, no waybeam-sdr. ExpressLRS 3.x, 2.4 GHz: it sends at **50, 150, 250 or 500 Hz**, and
+receives at 50 (150 and 250: made packets only so far).
 
 **It is a bench tool.** The transmitter is weak (estimated: -18 dBm at 2/8, -6 dBm at 8/8), has no telemetry, and was tried with one receiver in one
 room. Take the propellers off, and set up and try the receiver's failsafe first. Which rules apply to a transmitter where you are is for you to know.
@@ -25,6 +26,7 @@ The board has no Wi-Fi while the app runs; it comes back some 5 s after. The fir
 | Fn+P | a picture of the screen, into the home folder |
 | **TRANSMIT** | |
 | O | where the sticks come from: keys, USB, UART |
+| R | packets a second: 50, 150, 250, 500 |
 | V | power: 1, 2, 4 or 8 of the amplifier's 8 stages |
 | Enter | begin to send. It never begins by itself |
 | Esc | stop. The last packets say "disarmed" |
@@ -39,6 +41,32 @@ With the sticks from the keys, while it sends:
 | Space | **disarmed, throttle at 0, at once** |
 | 2 3 4 | AUX2, AUX3, AUX4 |
 
+## Delay
+
+It hands on what it gets as soon as it can, as an ExpressLRS module and receiver do.
+
+**TRANSMIT**, from the sticks at the serial port to a real receiver's output (medians, some 20 jumps of a stick each):
+
+| | 50 Hz | 150 Hz | 250 Hz | 500 Hz |
+|---|---|---|---|---|
+| a source that follows the timing frames | 13.4 ms | 8.4 | 5.8 | 4.0 |
+| one that does not (200 frames a second) | 23 | | | |
+| of that, on the air | 10.8 | 5.9 | 3.3 | 1.5 |
+
+- There is no queue: the newest sticks are taken 0.35 ms before each packet goes out, somewhat earlier while the board is very busy. Should they not be
+  in the chip in time, the packet goes out with those of the one before: the chip has 30 to 40 ms of packets in store, all of them made anew each time.
+  Once a packet has said "disarmed", none from before it goes out any more, whatever holds the board up.
+- **Timing frames:** the port the sticks come from gets CRSF frames 0x3A, five a second, as from a module. A radio with EdgeTX sends its sticks right
+  before they are needed then (tried with a made radio, not with a real one).
+- AUX1 is in each packet, AUX2 to AUX8 take turns: up to 14 packets more.
+- **A new rate:** a receiver stays at the rate it had last, and the one tried here did not look for others within 45 s. So before it sends, the app tells it
+  on the other three where to go (0.4 s). When the rate was changed it first waits until the receiver has given up the old link (4 s).
+
+**RECEIVE:** 1.9 ms from a packet's end to the serial port at 50 Hz, 1.4 at 250 (made packets, on the board).
+
+What is between a serial port and the air has realtime priority. With all four CPUs counting, or with four programs
+reading files, 99 % of the packets had the newest sticks (250 and 500 Hz); none was missed.
+
 ## The serial ports
 
 CRSF, 8N1, both directions, the same on both.
@@ -50,12 +78,12 @@ CRSF, 8N1, both directions, the same on both.
 
 - **USB works only with the switch on the board's left side at "slave" (left/up).** The board's USB-A, left USB-C and Ethernet are off then: that is how
   the board is wired. At "host" everything else works, the UART too, and the page says "no computer".
-- **Going out:** a channel frame for each packet (50 a second). While receiving also link statistics, five a second, with quality 0 when there is no
+- **Going out:** a channel frame for each packet (at 500 a second 115200 baud is too slow). While receiving also link statistics, five a second, with quality 0 when there is no
   link; channel 15 is the quality and 16 the level, as ExpressLRS's receivers have it. **Without a link no channel frames come out**: that is what a flight
   controller's failsafe waits for. A receiver's first frame waits until each switch has been heard once.
 - **USB with nobody reading:** nothing is kept while no computer is connected. When one is, but no program reads the port, some 20 frames wait in the USB
   controller: a program that opens the port later should throw away what comes in the first 0.1 s.
-- **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least two a second. It begins to send when AUX1 is low. When none comes for half a
+- **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least three a second. It begins to send when AUX1 is low, and says "disarmed" for the first 0.1 s in any case. When none comes for half a
   second it stops sending; it begins again by itself once they are back **and AUX1 has been low**. The same if AUX1 goes high while the chip still starts.
   The port they come from does not get the channels back: an echo would keep them alive.
 - While receiving, what comes in is not used: there is no telemetry.
@@ -73,7 +101,7 @@ CRSF, 8N1, both directions, the same on both.
 | USB serial port with a virtual computer on the board itself (usbip), transmitter off | channels arrive there, sticks from there are used; pulled out and plugged in again: goes on |
 | The same port with the switch at "host" | comes and goes, Ethernet stays |
 | Receive and transmit in turns, also in the middle of a start, transmitter off | each as told, no error |
-| `ctest` | the decoder on made signals, packets, ports, keys; and what must never be sent (armed after a silence or right after a start, old packets, damaged tones, anything after a stop), on a chip that is only memory |
+| `ctest` | the decoder on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
 **Not tried yet:** RECEIVE with a radio on the air in this app (the same decoder and chip code got 2384 of 2385 packets in wsdr-pocket); USB with a
 real computer and cable; the UART with anything connected; the keys by hand; a phrase whose chirps are mirrored (every second one) with a real receiver.

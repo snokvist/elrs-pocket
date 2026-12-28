@@ -4,10 +4,22 @@
 B=/sys/bus/platform/drivers/mmc-bcm2835 HOST=3f300000.mmcnr WL_ON=41	# Raspberry Pi CM0 / Cardputer Zero
 
 unload() {
+	end=$(($(date +%s) + 12)) up=
 	# Not while the driver is still starting the chip, which it does after the load has returned: that is a kernel crash
 	if ls -d /sys/bus/sdio/drivers/brcmfmac/mmc* > /dev/null 2>&1; then
 		for _ in $(seq 30); do ls /sys/bus/sdio/drivers/brcmfmac/mmc*/net 2>/dev/null | grep -q . && break; sleep .3; done
 		sleep .5
+	fi
+	# After a run of ours the chip starts anew by itself, some second later, and for a moment there is none at all. A driver taken away right then hangs
+	# for good. While that is still to come the chip answers nothing: so wait until it does, 12 s at most: it cannot be asked without iw, or with the radio blocked
+	# (rfkill). (Only with our driver: the system's has no such runs)
+	if [ -e $B/$HOST ] && grep -q wsdr_ring /proc/kallsyms; then
+		while [ "$(date +%s)" -lt $end ]; do
+			d=$(ls -d /sys/bus/sdio/drivers/brcmfmac/mmc*/net/* 2>/dev/null | head -1)
+			[ -n "$d" ] && timeout 3 ip link set "${d##*/}" up 2>/dev/null && timeout 3 iw dev "${d##*/}" info 2>/dev/null | grep -q txpower && up=1 && break
+			sleep .3
+		done
+		[ -n "$up" ] || echo "the chip does not answer: going on without"
 	fi
 	for _ in $(seq 10); do
 		lsmod | grep -q "^brcmfmac " || return 0

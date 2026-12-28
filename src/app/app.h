@@ -17,7 +17,7 @@ namespace app {
 
 struct Settings { // ~/.config/elrs-pocket/settings, for its owner's eyes only: the phrase is in it
   std::string phrase, source = "keys";
-  int uart_baud = 420000, stages = 2;
+  int uart_baud = 420000, stages = 2, rate = 50; // rate: packets a second, to send
   bool uart = true;
   void load();
   std::string save() const; // what failed, or ""
@@ -53,7 +53,7 @@ private:
   RadioClient _radio;
   KeySticks _keys;
   Toast _toast;
-  std::string _command, _shots, _typed;
+  std::string _command, _shots, _typed, _line;
   bool _typing = false, _ended = false;
   double _t = 0, _esc = -10, _told = 0;
 

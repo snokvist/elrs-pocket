@@ -8,7 +8,7 @@ C=${CROSS:-arm-linux-gnueabihf-}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 python3 ../firmware/psm.py seq.psm -o "$T/seq.bin" > /dev/null
-"${C}gcc" -mcpu=cortex-m3 -mthumb -mfloat-abi=soft -O2 -Wall -Wno-misleading-indentation -ffreestanding -fno-builtin -fno-jump-tables -nostdlib -c tx.c -o "$T/tx.o"
+"${C}gcc" -mcpu=cortex-m3 -mthumb -mfloat-abi=soft -Os -Wall -Wno-misleading-indentation -ffreestanding -fno-builtin -fno-jump-tables -nostdlib -c tx.c -o "$T/tx.o"
 "${C}ld" -e entry -T ../firmware/link.ld -o "$T/tx.elf" "$T/tx.o"
 "${C}objcopy" -O binary "$T/tx.elf" "$T/tx.bin"
 [ "$(stat -c %s "$T/tx.bin")" -le 4096 ] || { echo "tx.bin is over its 4 KiB: the hook comes after it"; exit 1; }

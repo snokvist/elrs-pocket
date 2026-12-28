@@ -33,7 +33,7 @@ class Radio:
         self.uart, b = pty.openpty()
         for f in (self.usb, self.uart):
             os.set_blocking(f, False)
-        self.near = a, b
+        self.near, self.back = (a, b), b""  # back: what came out of the port the sticks go into
         self.p = subprocess.Popen([sys.argv[1], "--usb", os.ttyname(a), "--uart", os.ttyname(b)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
                                   env={**os.environ, "START": str(start), **env})
         for f, cut in ((self.p.stdout, 0), (self.p.stderr, 1)):
@@ -58,8 +58,10 @@ class Radio:
             for f in (self.usb, self.uart):
                 try:
                     b = os.read(f, 65536)
-                    if echo and f == port:
-                        os.write(f, b)
+                    if f == port:
+                        self.back += b
+                        if echo:
+                            os.write(f, b)
                 except BlockingIOError:
                     pass
 
@@ -162,6 +164,156 @@ def stopped():
     r.end()
 
 
+def held_up(rate, ms, bye, **at):
+    # the program does not get on for a while right after the first disarmed packet: what is in store on the chip then must not say armed
+    r = Radio(f"held up {ms} ms at {rate} Hz{', stopped' if bye else ''}{' ' + str(at) if at else ''}", HELD_UP=str(ms), **at)
+    r.say(f"rate {rate}", "mode tx")
+    r.feed(SAFE, 1.3), r.feed(ARMED, 0.5)
+    if bye:
+        r.say("mode off")
+    r.feed(ARMED if bye else SAFE, 0.8)
+    a = "".join(str(x) for _, x in r.air())
+    r.check(len(r.lines("held")) == 1 and "1" in a, "nothing was tried")
+    r.check("1" not in a[a.find("1"):].lstrip("1"), f"armed again after disarmed: {a[a.find('1'):].lstrip('1')[:30]}")
+    r.end()
+
+
+def held_up_at_change(ms):
+    # before the change from the last rate it announced on: up to a second the run goes on, after that the chip has ended it, and it begins again at once
+    r = Radio(f"held up {ms} ms at the change of rate", HELD_UP=str(ms), HELD_AT="rate")
+    r.say("mode tx")
+    r.feed(SAFE, 3.6 + ms * 1e-3)
+    begun, held = len(r.lines("begin")), r.lines("held")
+    r.check(len(held) == 1 and begun == (1 if ms < 900 else 2) and not r.lines("error"), f"begun {begun} times, {r.lines('error')}")
+    if held:
+        t = held[0][0] + ms * 1e-3
+        r.check(any(x < t + 2 for x, _ in r.air(t)), "nothing on the air for 2 s after it")
+    r.end()
+
+
+def quick_arm(rate, ms, silence):
+    # AUX1 high right after it began, or right after the sticks came back: the first packet on the air says disarmed all the same
+    r = Radio(f"armed {ms} ms after {'a silence' if silence else 'it began'}, {rate} Hz")
+    r.say(f"rate {rate}", "mode tx")
+    if silence:
+        r.feed(SAFE, 1.5), r.feed(ARMED, 0.5), r.feed(None, 0.75)
+    t, n = r.now(), len(r.lines("state"))
+    while not silence and ["sending"] not in [l for _, l in r.lines("state")] and r.now() < t + 4:
+        os.write(r.usb, SAFE), time.sleep(0.001)
+    t = r.now()
+    if silence:
+        os.write(r.usb, SAFE)
+    time.sleep(ms * 1e-3)
+    r.feed(ARMED, 0.6)
+    a = [x for _, x in r.air(t)]
+    # (or none at all: it has seen no low AUX1 then, and waits for one)
+    r.check(not a or (a[0] == 0 and a[-1] == 1), f"AUX1 on the air: {a[:12]} .. {a[-3:]}")
+    r.end()
+
+
+def too_long():
+    r = Radio("sticks that stop coming")
+    r.say("rate 250", "mode tx")
+    r.feed(SAFE, 1.5)
+    t = r.now()
+    r.feed(None, 1.0)
+    last = max([x for x, _ in r.air()] + [x for x, _ in r.lines("sync")])
+    r.check(0.4 < last - t < 0.65, f"sent for {last - t:.2f} s more")
+    r.end()
+
+
+def input_ends():
+    r = Radio("the app is gone")
+    r.say("rate 250", "mode tx")
+    r.feed(SAFE, 1.3), r.feed(ARMED, 0.5)
+    r.p.stdin.close()
+    t = r.now()
+    r.p.wait(5)
+    r.check(r.now() - t < 1, f"ends after {r.now() - t:.1f} s")
+    time.sleep(0.05)
+    a = [x for _, x in r.air(t + 0.03)]
+    r.check(len(a) > 30 and not any(a), "its last packets do not say disarmed")
+    r.end()
+
+
+def stop_in_wait():
+    r = Radio("stopped while it waits for the receiver")
+    r.say("rate 150", "mode tx")
+    r.feed(SAFE, 1.3)
+    r.say("mode off", "rate 500", "mode tx")
+    r.feed(SAFE, 1.5)
+    r.say("mode off")
+    t = r.now()
+    r.feed(SAFE, 4.5)
+    r.check(not r.lines("begin", t - 1.4) and r.lines("state")[-1][1] == ["off"] and r.lines("state")[-1][0] < t + 0.3, "does not stop at once")
+    r.end()
+
+
+def timing():
+    # a radio that does not follow them, 20 ms a frame at 50 Hz: they say how long before they were needed its sticks came, less 0.3 ms
+    r = Radio("timing frames")
+    r.say("mode tx")
+    r.feed(SAFE, 1.2)
+    off, wrote, buf = [], 0, b""
+    for _ in range(130):
+        os.write(r.usb, SAFE)
+        wrote, end = time.monotonic(), time.monotonic() + 0.02
+        while time.monotonic() < end:
+            time.sleep(0.0003)
+            try:
+                buf = (buf + os.read(r.usb, 4096))[-256:]
+            except BlockingIOError:
+                continue
+            i = buf.find(b"\xc8\x0d\x3a")
+            if 0 <= i <= len(buf) - 15:
+                off.append((int.from_bytes(buf[i + 10:i + 14], "big", signed=True) / 1e4, 1e3 * (time.monotonic() - wrote)))
+                buf = b""
+    r.check(8 <= len(off) <= 15, f"{len(off)} in 2.6 s")
+    wrong = [x for x in off if abs(x[0] + 0.3 - x[1]) > 1.5]
+    r.check(len(wrong) <= len(off) // 4, f"what they say and what was, ms: {[(round(a, 1), round(b, 1)) for a, b in off]}")
+    r.end()
+
+
+def too_hot():
+    r = Radio("too hot at the start", HOT="1")
+    r.say("mode tx")
+    r.feed(SAFE, 1.5)
+    r.check(any("hot:" in l for _, l in r.lines("error")) and not r.air(), f"says {r.lines('error')}")
+    r.end()
+
+
+def stands_still():
+    r = Radio("the chip stands still", FROZEN="60")
+    r.say("mode tx")
+    r.feed(SAFE, 2.8)
+    r.check(len(r.lines("error")) == 1 and [l for _, l in r.lines("state")][-1] == ["off"], "is not noticed")
+    r.end()
+
+
+def early_stop():
+    r = Radio("stopped while it announces its rate")
+    r.say("mode tx")
+    while not r.lines("begin") and r.now() < 3:
+        r.feed(SAFE, 0.02)
+    r.say("mode off")
+    t = r.now()
+    r.feed(SAFE, 0.8)
+    r.check(not r.air() and r.lines("sync") and r.lines("sync")[-1][0] < t + 0.2 and r.lines("end") and not r.lines("error"), "goes on")
+    r.end()
+
+
+def other_rate():
+    r = Radio("another rate")
+    r.say("rate 150", "mode tx")
+    r.feed(SAFE, 1.3)
+    r.say("mode off", "rate 500", "mode tx")
+    t = r.now()
+    r.feed(SAFE, 6)
+    begun = [x for x, _ in r.lines("begin", t)]
+    r.check(len(begun) == 1 and 4.2 < begun[0] - t < 5.5 and len(r.air(begun[0])) > 100, "does not wait for the receiver, or does not come back")
+    r.end()
+
+
 def damaged():
     r = Radio("damaged tones", DAMAGED="1")
     r.say("mode tx")
@@ -180,6 +332,34 @@ def count():
     sent = len(r.air()) + len(r.lines("sync"))
     r.check(len(r.lines("done")) == 1 and int(r.lines("done")[0][1][1]) == sent, f"{sent} on the air, it says {r.lines('done')}")
     r.end()
+
+
+def newest():
+    # like a radio's module: a packet has the sticks of the last moment, at every rate, and the radio is told when that is
+    for rate in (50, 250):
+        r = Radio(f"the newest sticks, {rate} Hz")
+        r.say(f"rate {rate}", "mode tx")
+        r.feed(SAFE, 1)
+        late = []
+        for i in range(12):
+            r.feed(SAFE, 0.05 + i * 0.0017)
+            t = r.now()
+            r.feed(ARMED, 0.09)
+            on = [a for a, x in r.air(t) if x]
+            late.append(on[0] - t if on else 9)
+        slot = 1 / rate
+        # (a sync packet can lie between, and other programs run here too: not the slowest)
+        r.check(sorted(late)[8] < slot + 0.006, f"old sticks: {[round(1e3 * x, 1) for x in late]} ms")
+        t = r.now()
+        r.feed(SAFE, 0.5)
+        n = len(r.air(t)) + len(r.lines("sync", t))
+        r.check(abs(n - 0.5 * rate) < 0.04 * rate + 2, f"{n} packets in half a second")
+        # before it began, it told receivers at each other rate where to go
+        told = {(int(l[2]), int(l[4])) for _, l in r.lines("sync") if len(l) > 2}
+        r.check(told == {({50: 9, 250: 6}[rate], x) for x in {50, 150, 250, 500} - {rate}}, f"does not announce its rate: {told}")
+        i = r.back.find(b"\xc8\x0d\x3a\xea\xee\x10")
+        r.check(i >= 0 and int.from_bytes(r.back[i + 6:i + 10], "big") == 10_000_000 // rate, "the radio is not told when")
+        r.end()
 
 
 def in_turns():
@@ -203,7 +383,11 @@ def new_phrase():
     r.end()
 
 
-tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, in_turns, new_phrase]
+tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, newest, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate, too_long, input_ends, stop_in_wait, timing]
+tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
+tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True))]
+tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True))]
+tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True))]
 threads = [threading.Thread(target=f) for f in tests]
 for t in threads:
     t.start()

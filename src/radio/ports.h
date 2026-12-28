@@ -32,7 +32,11 @@ public:
   Ports(std::string usb, std::string uart) : _path{std::move(usb), std::move(uart)} {}
   void uart(bool on, int baud);
   void send(const crsf::Frame &f, int but = -1); // to both; but: not to this one
-  void poll();                     // both inputs; call it every few ms
+  void send_to(Which w, const crsf::Frame &f); // to this one alone
+  void wait(int ms);               // until something comes in, or so long. This and poll() from one thread
+  void poll();                     // both inputs, and opens what can be opened; call it every few ms
+  void read();                     // both inputs, now; from any thread
+  double came(Which w);            // when the newest channels did
   bool newest(Which w, double max_age, crsf::Channels &c); // false: nothing within max_age seconds
   // Call it before the program ends. Closing the USB port waits up to 15 s for what the computer has not read, unless there is no USB any more
   void end();

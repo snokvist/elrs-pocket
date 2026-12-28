@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Without a radio: CRSF, channels into packets and back, the serial ports (on a pseudo terminal), and the sticks from keys.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <random>
+#include <sstream>
 #include <string>
 #include <thread>
 
 #include <fcntl.h>
 #include <pty.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "../src/app/app.h"
@@ -57,7 +62,7 @@ static void test_packets() {
     Unpacker un;
     crsf::Channels in = crsf::at_rest(), out;
     uint8_t b[kBytes];
-    uint32_t w[64];
+    Packer::Packet w;
     int syncs = 0, known_after = -1;
     for (unsigned k = 0; k < 2000; k++) {
       if (k % 20 == 0) {
@@ -69,7 +74,7 @@ static void test_packets() {
         in[11] = rng() % 2 ? crsf::kHigh : crsf::kLow;
       }
       pack.packet(k, in, b, w);
-      CHECK(seed_of(b) == link_seed(uid) && w[1] == 35 && pack.los()[w[0]] == 2398 + hop_sequence(uid)[k / static_cast<unsigned>(pack.mode().hop_every) % kHopLength]);
+      CHECK(seed_of(b) == link_seed(uid) && pack.los()[w[0]] == 2398 + hop_sequence(uid)[k / static_cast<unsigned>(pack.mode().hop_every) % kHopLength]);
       if (packet_type(b) == kSync) {
         syncs++;
         continue;
@@ -88,6 +93,49 @@ static void test_packets() {
     un.forget();
     CHECK(!un.packet(b, 0, 0, link_seed(uid), out));
   }
+}
+
+static void test_rates() { // what differs from one rate to the next
+  const std::array<int, 4> rate = {50, 150, 250, 500}, number = {9, 7, 6, 4}, sf = {8, 7, 6, 5};
+  for (size_t i = 0; i < 4; i++) {
+    Packer pack("cardputer bench a", rate[i]);
+    const Mode &m = pack.mode();
+    const auto h = pack.head();
+    CHECK(static_cast<int>(h[0]) == m.preamble + 5 + m.fine_syms && static_cast<int>(h[1]) == m.payload_syms && static_cast<int>(h[3]) == sf[i]);
+    const auto turned = Packer("cardputer bench b", rate[i]).head(); // the same chirps the other way: each direction, and each jump between two
+    CHECK(h[4] == 0 && turned[4] == 1 && turned[0] == h[0]);
+    for (size_t j = 8; j < 8 + h[0]; j++) {
+      CHECK((turned[j] & 0xffff) == (h[j] & 0xffff) && ((turned[j] ^ h[j]) >> 16 & 3) == 1);
+      CHECK((static_cast<int16_t>(h[j] >> 16 & 0xfffc) + static_cast<int16_t>(turned[j] >> 16 & 0xfffc)) % (4 << sf[i]) == 0);
+    }
+    CHECK((h[2] & 0xffff) == 53248u >> sf[i] && h[2] >> 16 == 65536 / (h[2] & 0xffff) - 1);
+    uint8_t b[kBytes], back[kBytes];
+    Packer::Packet p;
+    int syncs = 0;
+    for (unsigned k = 0; k < static_cast<unsigned>(80 * m.hop_every); k++) {
+      pack.packet(k, crsf::at_rest(), b, p);
+      std::vector<int> sy;
+      for (int j = 0; j < m.payload_syms; j++)
+        sy.push_back(static_cast<int>(p[static_cast<size_t>(1 + j / 4)] >> (8 * (j % 4)) & 255));
+      CHECK(bytes_from_symbols(sy.data(), m, back) && std::equal(b, b + kBytes, back));
+      if (packet_type(b) == kSync) {
+        syncs++;
+        CHECK(b[3] >> 4 == number[i] && b[2] == (k & 255));
+      }
+    }
+    CHECK(syncs == m.hop_every / 2);
+  }
+  bool threw = false;
+  try {
+    Packer("x", 100);
+  } catch (const std::exception &) {
+    threw = true;
+  }
+  CHECK(threw);
+  // to the radio: 4 ms a packet, and it was 0.1 ms late
+  const crsf::Frame f = crsf::timing_frame(0.004, -0.0001);
+  const uint8_t want[14] = {0xC8, 13, 0x3A, 0xEA, 0xEE, 0x10, 0, 0, 0x9C, 0x40, 0xFF, 0xFF, 0xFC, 0x18};
+  CHECK(f.size() == 15 && std::equal(want, want + 14, f.begin()));
 }
 
 static void test_wide() { // "wide" switches: which one it is, the packet counter says
@@ -169,8 +217,65 @@ static void test_keys() {
   ::close(w);
 }
 
+// The app on a radio program that only writes down what it is told: the rate, its key, its setting, and that nothing is sent by itself
+static void test_app() {
+  const std::string d = "/tmp/elrs-pocket-test-app-" + std::to_string(::getpid()), told = d + "/told", set = d + "/.config/elrs-pocket/settings";
+  const auto script = [](const std::string &f, const std::string &what) { std::ofstream(f) << "#!/bin/sh\n" + what, ::chmod(f.c_str(), 0755); };
+  const auto text = [](const std::string &f) { std::ostringstream o; return o << std::ifstream(f).rdbuf(), o.str(); };
+  std::filesystem::create_directories(d + "/.config/elrs-pocket");
+  script(d + "/sudo", "shift; exec \"$@\"\n");
+  script(d + "/radio", "while read -r l; do echo \"$l\" >> " + told + "; case \"$l\" in 'mode tx') echo 'state sending' ;; mode*) echo 'state off' ;; esac; done\n");
+  ::setenv("HOME", d.c_str(), 1), ::setenv("PATH", (d + ":" + std::getenv("PATH")).c_str(), 1);
+  const auto wait = [&](app::App &a, app::Input &in, const std::string &until) { // for that to be told, at the end
+    for (int i = 0; i < 300; i++, ::usleep(5000)) {
+      a.step(in, 0.005);
+      if (const std::string t = text(told); t.size() >= until.size() && t.compare(t.size() - until.size(), until.size(), until) == 0)
+        return true;
+    }
+    return false;
+  };
+  app::Canvas c(app::kScreenW, app::kScreenH);
+  const auto key = [&](app::App &a, int code) { a.key({code, 0, false}, c); };
+  // Settings from before there were rates, and one that is none
+  for (const char *more : {"", "rate 100\n"}) {
+    std::ofstream(set) << "phrase one\nsource usb\nuart 0\nbaud 115200\nstages 4\n" << more;
+    app::Settings s;
+    s.load();
+    CHECK(s.rate == 50 && s.stages == 4 && s.source == "usb" && s.phrase == "one" && !s.uart);
+  }
+  {
+    app::App a(d + "/radio", d);
+    app::Input in;
+    a.begin();
+    CHECK(wait(a, in, "phrase one\nuart off\nsource usb\nstages 4\nrate 50\nmode rx\n"));
+    key(a, KEY_R); // (nothing to choose while receiving)
+    key(a, KEY_TAB);
+    CHECK(wait(a, in, "mode rx\nmode off\n"));
+    for (const int rate : {150, 250, 500, 50, 150, 250}) {
+      key(a, KEY_R);
+      CHECK(wait(a, in, "rate " + std::to_string(rate) + "\n"));
+      app::Settings s;
+      s.load();
+      CHECK(s.rate == rate);
+    }
+    a.draw(c);
+    key(a, KEY_ENTER);
+    CHECK(wait(a, in, "mode tx\n"));
+    for (int i = 0; i < 40; i++, ::usleep(5000)) // (until it has read "sending")
+      a.step(in, 0.005);
+    a.draw(c);
+    key(a, KEY_R), key(a, KEY_V), key(a, KEY_O); // not while it sends
+    key(a, KEY_ESC);
+    CHECK(wait(a, in, "mode tx\nmode off\n"));
+    app::Settings s;
+    s.load();
+    CHECK(s.rate == 250 && s.stages == 4 && s.source == "usb");
+  }
+  std::filesystem::remove_all(d);
+}
+
 int main() {
-  test_crsf(), test_packets(), test_wide(), test_ports(), test_keys();
+  test_crsf(), test_packets(), test_rates(), test_wide(), test_ports(), test_keys(), test_app();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }
