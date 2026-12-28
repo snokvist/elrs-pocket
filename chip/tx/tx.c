@@ -6,10 +6,10 @@
  * What keeps it from staying on the air: the chip's watchdog resets it half a second after the last slot was begun; nothing is sent when
  * the oscillator has not locked, outside the band, late, or with the chip too hot; and the PSM is stopped before the transmitter is, so it cannot start it again. */
 #include "../firmware/d11.h"
-/* 0 packets (0: until 31), 1 PSM bytes, 2 digital gain, 3 cycles a slot, 4 the start's delay, 5 a tone of so many cycles instead, 6 the amplifier
+/* 0 packets (0: until 31), 1 PSM bytes, 2 digital gain, 3 cycles a slot, 4 the start's delay, 6 the amplifier
  * (PHY 0x4b5 | 0x4fb << 16), 7 status, 8 sent, 9 bus fault, 10 oscillator, 11 PSM words wrong, 15 dry: the transmitter stays off, 16 the most degrees C, 17 18 19 its temperature: now, the highest,
  * before the first packet, 21 library words
- * wrong, 25 26 fixes(), 27 cycles play_on() took, 28 not in tune, 29 packets the host has put in, 30 late, 31 stop, 32 empty, 33 slots, 34 least cycles to spare */
+ * wrong, 25 26 fixes(), 27 cycles play_on() took, 28 left out or not in tune, 29 packets the host has put in, 30 late, 31 stop, 32 empty, 33 slots, 34 least cycles to spare */
 #define CTL ((volatile u32 *)0x25000)
 #define FREQ ((const u16 *)0x37000)	/* 48 u16 a frequency, as a first tune */
 #define PSM ((const u32 *)0x22000)
@@ -99,7 +99,7 @@ __attribute__((section(".text.entry"))) int entry(void)
 	b[11] = bad; b[7] = 2;
 	R16(0x4f0) |= 0x40; phy_m(0x6da, 0x2000, 0x2000); R16(0x492) &= ~0x32; R32(0x130) = 0; for (i = 0; i < 8192; i++) R32(0x134) = LIB[i];
 	R32(0x130) = 0; for (i = k = 0; i < 8192; i++) k += R32(0x134) != LIB[i];
-	b[21] = k;
+	b[21] = k; bad += k;
 	phy_w(0x4b5, b[6]); phy_w(0x4fb, b[6] >> 16); phy_m(0x439, 0x780, 7 << 7); phy_m(0x4b0, 0x80, 0x80); phy_m(0x43a, 0x40, 0x40);
 	table(0, 0x63, &digital, 1, 16); table(0, 0x73, &digital, 1, 16); table(0x15, 0, &silence, 1, 32);
 	fixes(b[25], b[26]); b[12] = faulted(); b[7] = 3;
@@ -122,12 +122,11 @@ __attribute__((section(".text.entry"))) int entry(void)
 		none = 0;
 		if (k % 25 == 24) { b[17] = temperature(); if ((int)b[17] > (int)b[18]) b[18] = b[17]; }	/* every half second */
 		if ((int)b[17] >= (int)b[16]) { b[7] = 0x500; break; }
-		if (p[0] != tuned) locked = tune(FREQ + 48 * p[0]), tuned = p[0];
-		if (!locked || !BAND(FREQ + 48 * p[0]) || p[1] > 60 || (!p[3] && !b[4] && !b[5])) { b[28]++; b[33] = k + 1; t0 += b[3]; while ((int)(CYC - t0) < -(int)SETUP - LEAD); continue; }	/* never out of tune */
+		if (p[0] != tuned || !locked) locked = tune(FREQ + 48 * p[0]), tuned = p[0];
+		if (!locked || !BAND(FREQ + 48 * p[0]) || p[1] > 60 || (!p[3] && !b[4])) { b[28]++; b[33] = k + 1; t0 += b[3]; while ((int)(CYC - t0) < -(int)(2 * SETUP)); continue; }	/* never out of tune */
 		R32(0x120) = 0x04000500; spin(1000);
 		MEM_ADDR = 1 << 24 | 1 << 16; (void)MEM_ADDR; MEM_DATA = p[1] << 16; MEM_DATA = 0; MEM_DATA = (p[2] & 0xffff) | (b[15] ? 0 : 0x4547u << 16); MEM_DATA = 0; MEM_DATA = p[2] & 0xffff0000;
 		MEM_ADDR = 1 << 24 | 1 << 16 | 8; (void)MEM_ADDR; for (i = 0; i < p[1]; i++) MEM_DATA = p[4 + i];
-		if (b[5]) { fixes(p[4], p[5]); R16(0x55c) = p[9] + 199; R16(0x55a) = p[9]; if (!b[15]) { R16(0x492) = play_on(); phy_w(0x547, 3); } spin(b[5]); play_off(); b[8] = k + 1; while (CYC - t0 < b[3] || (int)(CYC - t0) < 0); t0 += b[3]; continue; }
 		ASK = 0; REPORT = 0; R32(0x120) = 0x04000506; R32(0x120) = 0x04000502;
 		for (i = CYC; REPORT != 1 && CYC - i < 200000;);
 		if (REPORT != 1) { b[7] = 0x100 + REPORT; break; }
@@ -138,7 +137,7 @@ __attribute__((section(".text.entry"))) int entry(void)
 		MEM_ADDR = 1 << 16 | 1; (void)MEM_ADDR; R16(0x164) = p[3] ? p[3] : b[4];
 		for (i = CYC; REPORT != 2 && CYC - i < 4000000;);
 		i = REPORT; R32(0x120) = 0x04000500;		/* first the PSM, or it could switch the player on again */
-		play_off(); b[8] = k + 1;
+		play_off(); b[8]++;
 		if (i != 2) { b[7] = 0x200 + i; break; }
 		if (!k) b[13] = CYC - t0;
 		MEM_ADDR = 1 << 16 | 1; (void)MEM_ADDR; b[14] = MEM_DATA;

@@ -27,7 +27,7 @@ ARMED = frame([992, 992, 1500, 992, 1792] + [191] * 11)
 
 
 class Radio:
-    def __init__(self, name, start=0.2, source="usb"):
+    def __init__(self, name, start=0.2, source="usb", **env):
         self.name, self.log, self.t0 = name, [], time.monotonic()
         self.usb, a = pty.openpty()
         self.uart, b = pty.openpty()
@@ -35,7 +35,7 @@ class Radio:
             os.set_blocking(f, False)
         self.near = a, b
         self.p = subprocess.Popen([sys.argv[1], "--usb", os.ttyname(a), "--uart", os.ttyname(b)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
-                                  env={**os.environ, "START": str(start)})
+                                  env={**os.environ, "START": str(start), **env})
         for f, cut in ((self.p.stdout, 0), (self.p.stderr, 1)):
             threading.Thread(target=self.read, args=(f, cut), daemon=True).start()
         self.say("phrase one", "uart 420000", "source " + source)
@@ -162,6 +162,26 @@ def stopped():
     r.end()
 
 
+def damaged():
+    r = Radio("damaged tones", DAMAGED="1")
+    r.say("mode tx")
+    r.feed(SAFE, 1.5)
+    r.check(len(r.lines("begin")) == 1 and not r.air() and not r.lines("sync"), "sent although the tones are damaged, or tried again")
+    r.check(len(r.lines("error")) == 1 and [l for _, l in r.lines("state")][-1] == ["off"], "does not say so and stop")
+    r.end()
+
+
+def count():
+    r = Radio("the count of packets")
+    r.say("mode tx")
+    r.feed(SAFE, 1), r.feed(None, 0.8), r.feed(SAFE, 0.5)
+    r.say("mode off")
+    r.feed(SAFE, 0.7)
+    sent = len(r.air()) + len(r.lines("sync"))
+    r.check(len(r.lines("done")) == 1 and int(r.lines("done")[0][1][1]) == sent, f"{sent} on the air, it says {r.lines('done')}")
+    r.end()
+
+
 def in_turns():
     r = Radio("receive and transmit in turns")
     for _ in range(2):
@@ -183,7 +203,7 @@ def new_phrase():
     r.end()
 
 
-tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, in_turns, new_phrase]
+tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, in_turns, new_phrase]
 threads = [threading.Thread(target=f) for f in tests]
 for t in threads:
     t.start()

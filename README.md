@@ -73,7 +73,7 @@ CRSF, 8N1, both directions, the same on both.
 | USB serial port with a virtual computer on the board itself (usbip), transmitter off | channels arrive there, sticks from there are used; pulled out and plugged in again: goes on |
 | The same port with the switch at "host" | comes and goes, Ethernet stays |
 | Receive and transmit in turns, also in the middle of a start, transmitter off | each as told, no error |
-| `ctest` | the decoder on made signals, packets, ports, keys; and what must never be sent (armed after a silence or right after a start, old packets, anything after a stop), on a chip that is only memory |
+| `ctest` | the decoder on made signals, packets, ports, keys; and what must never be sent (armed after a silence or right after a start, old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
 **Not tried yet:** RECEIVE with a radio on the air in this app (the same decoder and chip code got 2384 of 2385 packets in wsdr-pocket); USB with a
 real computer and cable; the UART with anything connected; the keys by hand; a phrase whose chirps are mirrored (every second one) with a real receiver.

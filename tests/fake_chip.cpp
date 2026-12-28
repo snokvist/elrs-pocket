@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // A chip that is only memory, in place of cyw43_chip.cpp and cyw43.cpp: the sender (chip/cyw43_tx.cpp) and the radio program run on it
 // as they are. It goes through its slots as chip/tx/tx.c does, and says on stderr what would go on the air: "air SLOT AUX1 THROTTLE",
-// "sync SLOT", "stale SLOT" (not the packet of this slot), "begin", "end". START: seconds a start takes.
+// "sync SLOT", "stale SLOT" (not the packet of this slot), "begin", "end". START: seconds a start takes. DAMAGED: the tones do not arrive in it as they were written.
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -31,7 +31,7 @@ void send(uint32_t k) {
   using namespace studio::elrs;
   const uint32_t p = kPkt + 256 * (k & 63), n = mem(p + 4);
   if (n > 60)
-    return;
+    return void(set(kCtl + 4 * 28, mem(kCtl + 4 * 28) + 1));
   const Mode &m = *mode_for(50);
   std::vector<int> sy;
   for (uint32_t i = n - static_cast<uint32_t>(m.payload_syms); i < n; i++)
@@ -53,7 +53,9 @@ void cpu() {
   double t = now_s() + 0.003;
   int none = 0;
   uint32_t k = 0;
-  for (; !mem(kCtl + 4 * 31); k++, t += 0.02) {
+  if (std::getenv("DAMAGED"))
+    set(kCtl + 4 * 21, 1);
+  for (; !mem(kCtl + 4 * 31) && !mem(kCtl + 4 * 21); k++, t += 0.02) {
     if (static_cast<int>(mem(kCtl + 4 * 29) - k) <= 0) {
       set(kCtl + 4 * 32, mem(kCtl + 4 * 32) + 1), set(kCtl + 4 * 33, k + 1);
       if (++none > 50) {
@@ -65,10 +67,11 @@ void cpu() {
       continue;
     }
     none = 0;
+    const uint32_t out = mem(kCtl + 4 * 28);
     send(k);
     while (now_s() < t + 0.012)
       nap(2e-4);
-    set(kCtl + 4 * 8, k + 1), set(kCtl + 4 * 33, k + 1);
+    set(kCtl + 4 * 8, mem(kCtl + 4 * 8) + (mem(kCtl + 4 * 28) == out)), set(kCtl + 4 * 33, k + 1);
     while (now_s() < t + 0.0185)
       nap(2e-4);
   }
