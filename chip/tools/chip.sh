@@ -9,6 +9,15 @@ unload() {
 		for _ in $(seq 30); do ls /sys/bus/sdio/drivers/brcmfmac/mmc*/net 2>/dev/null | grep -q . && break; sleep .3; done
 		sleep .5
 	fi
+	# After a run of ours the chip starts anew by itself, some second later, and for a moment there is none at all. A driver taken away right then hangs
+	# for good. While that is still to come the chip answers nothing: so wait until it does. (Only with our driver: the system's has no such runs)
+	if [ -e $B/$HOST ] && grep -q wsdr_ring /proc/kallsyms; then
+		for _ in $(seq 30); do
+			d=$(ls -d /sys/bus/sdio/drivers/brcmfmac/mmc*/net/* 2>/dev/null | head -1)
+			[ -n "$d" ] && ip link set "${d##*/}" up 2>/dev/null && iw dev "${d##*/}" info 2>/dev/null | grep -q txpower && break
+			sleep .3
+		done
+	fi
 	for _ in $(seq 10); do
 		lsmod | grep -q "^brcmfmac " || return 0
 		timeout 15 rmmod brcmfmac_cyw 2>/dev/null
