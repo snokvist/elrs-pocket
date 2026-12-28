@@ -9,7 +9,7 @@
 // ANSWER="QUALITY LEVEL SNR FROM TO PHRASE": a receiver with that phrase answers in the slots left out for it ("ear SLOT"), from so many seconds after the
 // first of them on, until then. Every second answer is about something else, the first one too.
 // FLIGHT="HEX,HEX,..": what its flight controller has said, one frame after the other; it goes on when the stick packets say that a piece
-// has come. After a "|" instead of the comma: only once the packets have another size.
+// has come ("bit 0", "bit 1": it is turned). After a "|" instead of the comma: only once the packets have another size.
 // HELD_AT=turn: each time when the packet to come has another such bit than one that is on the chip after it.
 // LOUD: so many dB more than usual, too much for the samples unless its gain is turned down. OTHER: in the slots without an answer somebody else, as loud as can be.
 // BURST: so many samples of somebody else at the beginning of each.
@@ -123,7 +123,10 @@ struct Flight {
     sent = std::min(sent, all[at].size()), piece = std::min(room, all[at].size() - sent), std::copy_n(all[at].begin() + static_cast<long>(sent), piece, to);
     return number > 1 && sent + piece == all[at].size() ? 0 : number;
   }
+  int bit_was = -1;
   void hears(bool bit) { // in a stick packet. (Once it has begun with a frame it takes each turn for the next piece, sent or not: as the real one)
+    if (bit != bit_was)
+      SAY("bit %d\n", bit), bit_was = bit;
     if (!busy() || !tried)
       return;
     if (bit != until) {

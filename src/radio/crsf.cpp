@@ -66,8 +66,11 @@ Frame timing_frame(double period_s, double early_s) {
 bool for_radio(Frame &f) {
   if (f.size() < 4 || f[1] < 2 || f[1] > 62 || f.size() < f[1] + 2u || crc8(&f[2], f[1] - 1u) != f[f[1] + 1u])
     return false;
-  if ((f[2] >= 0x14 && f[2] <= 0x17) || f[2] == 0x3A || f[0] == 0x10) // (0x10: a piece of MAVLink, which is no CRSF)
+  if ((f[2] >= 0x14 && f[2] <= 0x17) || f[2] == 0x1C || f[2] == 0x1D || f[2] == 0x3A || f[0] == 0x10) // (0x10: a piece of MAVLink, which is no CRSF)
     return false;
+  for (size_t i = 3; i + kLoad + 4 <= f.size(); i++) // channels inside of it: whoever gets it damaged looks for the next frame in there
+    if (f[i + 1] == kLoad + 2 && f[i + 2] == 0x16 && crc8(&f[i + 2], kLoad + 1) == f[i + kLoad + 3])
+      return false;
   f.resize(f[1] + 2u), f[0] = kRadio;
   return true;
 }

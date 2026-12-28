@@ -562,7 +562,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
       if (there) { // no sticks: nothing more is handed over, and after a second the chip ends it
         const bool low = c[4] <= crsf::kMid, stored = k < queued;
         if (begins)
-          pack.begin(k), begins = false;
+          pack.begin(k), pack.confirm(pieces->turned()), begins = false; // (nothing is in store yet)
         bool says = false; // this slot's packet has sticks
         if (stored && !pack.answer(k)) // (disarmed: what is in store still says armed, and must not go out after this one should this program be held up now)
           pack.packet(k, c, bytes, p), tx.newest(k, p, low && armed), says = (bytes[0] & 3) == kSticks;

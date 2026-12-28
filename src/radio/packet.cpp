@@ -120,15 +120,18 @@ bool Pieces::take(const uint8_t *b, crsf::Frame &whole) {
     _turned = !_turned, _next = 1, _f.clear();
     return false;
   }
-  if (number == 1 && _next == 2 && std::equal(_f.begin(), _f.end(), from, to)) // (it has not heard yet that this one has come. To turn the bit back now would confirm the next)
+  // The same once more: it has not heard yet that this one has come. To turn the bit back now would confirm the next. (At the "Full" rates it can be
+  // longer or shorter this time, and it goes on from there)
+  if (number && number == _next - 1 && (number > 1 || std::equal(from, from + std::min<long>(to - from, static_cast<long>(_f.size())), _f.begin()))) {
+    _f.resize(_last), _f.insert(_f.end(), from, to);
     return false;
+  }
   if (number == 1 && _next > 1) // (it has begun anew, and what there is of the last one stays without its end)
     _next = 1, _f.clear();
-  if (number ? number != _next : _next == 1) // (the same once more: it has not heard yet that this one has come)
+  if (number ? number != _next : _next == 1)
     return false;
   _turned = !_turned, _next++;
-  if (_f.size() < 64)
-    _f.insert(_f.end(), from, to);
+  _last = _f.size(), _f.insert(_f.end(), from, to);
   if (number)
     return false;
   whole.swap(_f), _next = 1, _f.clear();

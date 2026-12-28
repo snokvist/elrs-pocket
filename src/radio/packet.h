@@ -56,6 +56,7 @@ private:
   bool _full;
   bool _turned = false;
   int _next = 1;
+  size_t _last = 0; // where in _f the last piece begins
   crsf::Frame _f;
 };
 

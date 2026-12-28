@@ -350,6 +350,8 @@ static void test_pieces() { // what the flight controller says, out of the recei
       CHECK(!take(answer(1, 0)) && p.turned() && take(answer(0, 10)) && !p.turned() && f == ea);
       CHECK(!take(answer(0, 10)) && !p.turned());                   // the last one once more: it has been here
       CHECK(!take(answer(1, 0, true)) && take(answer(0, 6, true)) && f == ea); // beside how it hears us
+      p = Pieces(full);
+      CHECK(!take(answer(1, 0, true)) && !take(answer(1, 0)) && p.turned() && take(answer(0, 10)) && f == ea); // the same with more of it: it goes on after that
     } else {
       CHECK(!take(answer(1, 0)) && !take(answer(2, 5)) && !p.turned() && !take(answer(2, 5)) && !p.turned() && take(answer(0, 10)) && p.turned() && f == ea);
       CHECK(!take(answer(0, 10)) && p.turned());
@@ -359,8 +361,15 @@ static void test_pieces() { // what the flight controller says, out of the recei
       CHECK(!take(answer(1, 0)) && !take(answer(3, 10)) && !take(answer(0, 10))); // one is missing: no frame
     }
   }
-  for (const int kind : {0x14, 0x16, 0x17, 0x3A}) // (channels first of all: with a port that echoes they would come back as sticks)
+  for (const int kind : {0x14, 0x16, 0x17, 0x1C, 0x1D, 0x3A}) // (channels first of all: with a port that echoes they would come back as sticks)
     CHECK(good({0xC8, 5, static_cast<uint8_t>(kind), 1, 2, 3}).empty());
+  { // channels inside of another frame
+    crsf::Frame f = crsf::channels_frame(crsf::at_rest()), g{0xC8, 31, 0x7A, 1, 2, 3};
+    g.insert(g.end(), f.begin(), f.end());
+    CHECK(good(g).empty());
+    g.back() ^= 1;
+    CHECK(!good(g).empty());
+  }
   CHECK(good({0x10, 5, 0x08, 1, 2, 3}).empty() && !good({0xC8, 5, 0x18, 1, 2, 3}).empty());
   {
     crsf::Parser in;
@@ -694,6 +703,8 @@ static void test_app() {
   std::filesystem::remove_all(d);
 }
 
+static std::string text_of(const std::string &f) { std::ostringstream o; return o << std::ifstream(f, std::ios::binary).rdbuf(), o.str(); }
+
 // The app with a radio program that says what this test wants: what is heard of it
 static void test_heard() {
   const std::string d = "/tmp/elrs-pocket-test-heard-" + std::to_string(::getpid()), set = d + "/.config/elrs-pocket/settings", say = d + "/say", path = std::getenv("PATH");
@@ -758,9 +769,23 @@ static void test_heard() {
   CHECK(heard("back none", 0.1).empty() && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemco.wav " && heard("back none", 0.2) == "telemko.wav " && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemok.wav ");
   heard("state off", 0.2), key(KEY_ENTER), heard("state waiting", 0.05), heard("state starting", 0.05); // (another run: it has to answer first)
   CHECK(heard("state sending", 0.5) == "--raw ");
-  for (const char *l : {"battery 16.4 12.3 1250 62", "gps 12 42 100", "flies ANGLE", "battery what"})
-    heard(l, 0.02);
-  a->draw(c);
+  const auto page = [&] {
+    a->draw(c), c.save_png(d + "/page.png");
+    return text_of(d + "/page.png");
+  };
+  heard("tx 0 0 75", 0.02); // (hot: that is in the place of what the model says)
+  const std::string hot = page();
+  heard("gps 12 42 100", 0.02), heard("flies ANGLE", 0.02);
+  CHECK(page() == hot);
+  heard("tx 0 0 40", 0.02);
+  const std::string said = page();
+  heard("state off", 0.2), key(KEY_ENTER), heard("state waiting", 0.05), heard("state sending", 0.4), heard("tx 0 0 40", 0.02); // another run: nothing of the last one
+  const std::string anew = page();
+  CHECK(said != hot && anew != hot && anew != said);
+  heard("gps 12 42 100", 0.02), heard("flies ANGLE", 0.02);
+  CHECK(page() == said);
+  heard("battery 16.4 12.3 1250 62", 0.02), heard("battery what", 0.02);
+  CHECK(page() != said);
   if (const char *png = std::getenv("SHOT")) // (to look at)
     CHECK(c.save_png(png));
   // What changes while it sends is written when it is off the air, also when the app ends then

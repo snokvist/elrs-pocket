@@ -370,6 +370,20 @@ def flight_again(rate):
     r.end()
 
 
+def bit_stays(rate):
+    # begun again: the bit is as it was from the first packet on. (One frame of three pieces, and nothing after it: 5 bytes each, or 6 and 10 in turns)
+    r = Radio(f"the bit over four starts, {rate} Hz", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="8", FLIGHT=(crsf(0x7A, bytes(18)) if rate == 333 else FLIGHT[0]).hex())
+    r.say(f"rate {rate}")
+    for secs in (2.5, 0.5, 0.7, 0.6):
+        r.say("mode tx")
+        r.feed(SAFE, secs + 0.6)
+        r.say("mode off")
+        r.feed(SAFE, 0.7)
+    bits = [a[0] for _, a in r.lines("bit")]
+    r.check(len(r.lines("begin")) == 4 and bits == ["0", "1", "0", "1"], f"the bit: {bits}")
+    r.end()
+
+
 def flight_other_size():
     # the receiver begins anew when the packets have another size: so must this side. (The first frame has three pieces of 5 bytes: the bit is turned after it)
     r = Radio("flight data, then packets of another size", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="8", FLIGHT=FLIGHT[0].hex() + ",|" + FLIGHT[1].hex() + "," + FLIGHT[2].hex())
@@ -645,6 +659,7 @@ tests += [lambda a=a: hears(*a) for a in (
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
 tests += [lambda a=a: flight(*a) for a in ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 4, 5, 0), (333, 4, 1, 3))]
 tests += [deaf, loud, flight_other_size, lambda: not_ours("a short burst", 14, BURST="1700"), lambda: not_ours("somebody loud", 14, OTHER="1", ANSWER_TURNS="3 2", LOUD="-9")]
+tests += [lambda q=q: bit_stays(q) for q in (250, 333, 500)]
 tests += [lambda q=q: echoed_sticks(q) for q in (250, 500)] + [lambda a=a: flight(*a, HELD_AT="turn", HELD_UP="25") for a in ((250, 4, 5, 0), (500, 8, 5, 0), (333, 8, 5, 0))]
 tests += [lambda q=q: flight_again(q) for q in (250, 333, 500)] + [lambda a=a: answers_missing(*a) for a in ((500, 5, 4), (250, 5, 4), (150, 5, 4), (500, 4, 8), (150, 4, 8))]
 tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
