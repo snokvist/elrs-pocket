@@ -7,5 +7,5 @@ set -eu
 r=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$2"
 cp "$1/elrs-pocket" "$1/elrs-radio" "$r"/packaging/install.sh "$r"/packaging/elrs-radio.sh "$r"/packaging/usb-serial.sh "$r"/packaging/elrs-pocket.* \
-	"$r"/chip/tools/* "$r"/chip/driver/build/brcmfmac.ko "$r"/chip/driver/build/brcmfmac-cyw.ko "$r"/third_party/edgetx-sounds/*.wav "$r"/third_party/edgetx-sounds/NOTICE.txt "$2/"
+	"$r"/chip/tools/* "$r"/chip/driver/build/brcmfmac.ko "$r"/chip/driver/build/brcmfmac-cyw.ko "$r"/third_party/edgetx-sounds/*.wav "$r"/third_party/edgetx-sounds/NOTICE.txt "$r"/LICENSE "$2/"
 echo "$2: $(ls "$2" | wc -l) files, $(du -sh "$2" | cut -f1)"

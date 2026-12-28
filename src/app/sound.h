@@ -40,8 +40,10 @@ class Speaker {
 public:
   explicit Speaker(std::string words) : _words(std::move(words)) {} // the folder
   ~Speaker() { quiet(false); }
-  void play(Sound s);            // after those that are not over yet; one still to come about the same thing is no news any more
+  void play(Sound s);            // after those that are not over yet (armed and disarmed: before the others that wait); one still to come about the same thing is no news any more
   void step(double dt);          // never waits
+  bool playing() const { return _pid > 0; }
+  bool none() const { return _none; } // there is no pw-play
   void quiet(bool now = true);   // forgets what is still to come; now: also what is being heard
 
 private:
@@ -50,8 +52,8 @@ private:
   Sound _now = Sound::End;       // what _pid plays
   pid_t _pid = -1;
   double _t = 0;
-  bool _none = false;            // there is no pw-play
-  void begin(Sound s);
+  bool _none = false, _word = false; // _word: _pid plays a file, and is to end by itself
+  void begin(Sound s, bool words = true);
 };
 
 } // namespace app

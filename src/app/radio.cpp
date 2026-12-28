@@ -2,6 +2,7 @@
 #include "radio.h"
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <unistd.h>
 
 namespace app {
+static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 void RadioClient::start(const std::string &command) {
   stop();
@@ -58,7 +60,8 @@ void RadioClient::take(const std::string &l) {
     state = l.substr(6);
     if (state != "off" && state != "starting")
       error.clear();
-    if (state != was && (state == "off" || state == "searching" || state == "waiting"))
+    // ("starting": what ends its wait, AUX1 low, it does not say. The channels from before it would be taken for those that are sent)
+    if (state != was && (state == "off" || state == "searching" || state == "waiting" || state == "starting"))
       sticks = false;
   } else if (l.rfind("error ", 0) == 0) {
     error = l.substr(6);
@@ -66,6 +69,7 @@ void RadioClient::take(const std::string &l) {
     error += (error.empty() ? "" : ". ") + std::string("The Wi-Fi did not come back: restart the board");
   } else if (l.rfind("ch ", 0) == 0) {
     sticks = std::sscanf(s, "ch %d %d %d %d %d %d %d %d %d %d %d %d", &ch[0], &ch[1], &ch[2], &ch[3], &ch[4], &ch[5], &ch[6], &ch[7], &ch[8], &ch[9], &ch[10], &ch[11]) == 12;
+    _came = now_s();
   } else if (l.rfind("link ", 0) == 0) {
     std::sscanf(s, "link %d %d %llu %llu %d %lf %d %lf %lf %d", &link.rate, &link.quality, &link.read, &link.sent, &link.tlm, &link.ppm, &link.gain, &link.dbm, &link.cfo, &link.channel);
   } else if (l.rfind("tx ", 0) == 0) {
@@ -89,6 +93,8 @@ void RadioClient::update() {
     _line.append(b, static_cast<size_t>(n));
   for (size_t nl; (nl = _line.find('\n')) != std::string::npos; _line.erase(0, nl + 1))
     take(_line.substr(0, nl));
+  if (state == "waiting" && now_s() - _came > 0.3) // (it says them 25 times a second then, and nothing when they stay away)
+    sticks = false;
   if (n == 0) { // it has ended
     stop();
     if (error.empty())

@@ -59,6 +59,7 @@ private:
   Speaker _speaker;
   std::string _command, _shots, _typed, _line;
   bool _typing = false, _ended = false, _unsaved = false; // _unsaved: the settings; the card can be slow, and while it sends nothing may wait for it
+  bool _other = false; // a new phrase: what is still there of the old one's link is not to be heard
   double _t = 0, _esc = -10, _told = 0;
 
   bool sending() const { return _page == Page::Tx && _radio.running() && _radio.state != "off" && _radio.error.empty(); }

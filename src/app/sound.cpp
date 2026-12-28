@@ -118,11 +118,11 @@ void Speaker::play(Sound s) {
   if (_none)
     return;
   _next.erase(std::remove_if(_next.begin(), _next.end(), [&](Sound x) { return about(x) == about(s); }), _next.end());
-  _next.push_back(s);
+  _next.insert(about(s) == 2 ? _next.begin() : _next.end(), s);
   if (_pid > 0 && about(s) == 2 && about(_now) == 1) // ("RF signal critical" is long: this cannot wait for its end)
-    ::kill(_pid, SIGTERM);
+    ::kill(_pid, SIGTERM), _word = false;
   if (_next.size() > kMost)
-    _next.pop_front();
+    _next.erase(_next.begin() + (about(_next.front()) == 2));
 }
 
 void Speaker::step(double dt) {
@@ -131,12 +131,14 @@ void Speaker::step(double dt) {
     int st = 0;
     if (::waitpid(_pid, &st, WNOHANG) == 0) {
       if (_t > 5) // (the sound system hangs)
-        ::kill(_pid, SIGKILL);
+        ::kill(_pid, SIGKILL), _word = false;
       return;
     }
     _pid = -1;
     if (WIFEXITED(st) && WEXITSTATUS(st) == 127)
       _none = true, _next.clear();
+    else if (WIFEXITED(st) && WEXITSTATUS(st) != 0 && _word) // (a damaged file: this board is often just switched off)
+      return begin(_now, false);
   }
   if (_next.empty())
     return;
@@ -147,16 +149,16 @@ void Speaker::step(double dt) {
 void Speaker::quiet(bool now) {
   _next.clear();
   if (_pid > 0 && now)
-    ::kill(_pid, SIGTERM);
+    ::kill(_pid, SIGTERM), _word = false;
 }
 
-void Speaker::begin(Sound s) {
+void Speaker::begin(Sound s, bool words) {
   const std::string file = word(s).empty() ? "" : _words + "/" + word(s);
-  const bool there = !file.empty() && ::access(file.c_str(), R_OK) == 0;
+  const bool there = words && !file.empty() && ::access(file.c_str(), R_OK) == 0;
   int p[2];
   if (::pipe2(p, O_CLOEXEC) != 0)
     return;
-  _t = 0, _now = s, _pid = ::fork();
+  _t = 0, _now = s, _word = there, _pid = ::fork();
   if (_pid == 0) {
     ::dup2(p[0], 0);
     if (const int null = ::open("/dev/null", O_WRONLY); null >= 0)

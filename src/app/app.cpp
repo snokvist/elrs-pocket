@@ -127,7 +127,7 @@ void App::changed() {
 }
 
 void App::go(Page p) {
-  _page = p, _keys.reset();
+  _page = p, _keys.reset(), _speaker.quiet(false); // (what still waits to be said is about the other page)
   if (!_radio.running())
     _radio.start(_command), orders();
   _radio.error.clear();
@@ -143,7 +143,7 @@ void App::typing(const Press &p) {
   } else if (p.code == KEY_ENTER) {
     if (_typed.empty())
       return;
-    _set.phrase = _typed, _typed.clear(), _typing = false;
+    _set.phrase = _typed, _typed.clear(), _typing = false, _other = true;
     save();
     _radio.tell("mode off"), _radio.tell("phrase " + _set.phrase);
     go(_page);
@@ -187,7 +187,7 @@ void App::key(const Press &p, Canvas &c) {
     _set.sound = !_set.sound;
     if (!_set.sound)
       _speaker.quiet();
-    _toast.show(_set.sound ? "sounds on" : "sounds off"), _unsaved = true; // (step() saves it)
+    _toast.show(!_set.sound ? "sounds off" : _speaker.none() ? "sounds on, but there is no pw-play" : "sounds on"), _unsaved = true; // (step() saves it)
     return;
   }
   if (on_air && _set.source == "keys")
@@ -247,6 +247,8 @@ App::~App() {
 void App::hear(double dt) {
   Ear::Now n;
   n.rx = _page == Page::Rx, n.state = _radio.state, n.error = !_radio.error.empty(), n.sticks = _radio.sticks, n.aux1 = _radio.ch[4] > 992, n.quality = _radio.link.quality;
+  if (_other) // (until the old link has ended: it is not lost, and the next one not recovered)
+    _ear = {}, _other = n.state == "locked";
   for (const Sound s : _ear.step(n, dt))
     if (_set.sound)
       _speaker.play(s);
@@ -325,7 +327,7 @@ void App::draw(Canvas &c) {
     const int y = draw_wrapped(c, 16, 30, kScreenW - 32, a, kText, 118);
     draw_wrapped(c, 16, y + 4, kScreenW - 32, b, kDim, 118);
   };
-  std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = std::string("U UART on/off  B its baud rate  M sounds ") + (_set.sound ? "off" : "on");
+  std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = std::string("U UART on/off  B its baud rate  M ") + (_set.sound ? "mute" : "unmute");
   char b[64];
   if (_typing) {
     draw_box(c, 8, 24, kScreenW - 16, 96);
