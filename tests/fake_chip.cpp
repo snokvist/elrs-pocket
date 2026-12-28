@@ -2,6 +2,8 @@
 // A chip that is only memory, in place of cyw43_chip.cpp and cyw43.cpp: the sender (chip/cyw43_tx.cpp) and the radio program run on it
 // as they are. It goes through its slots as chip/tx/tx.c does, and says on stderr what would go on the air: "air SLOT AUX1 THROTTLE",
 // "sync SLOT", "stale SLOT" (not the packet of this slot), "begin", "end". START: seconds a start takes. DAMAGED: the tones do not arrive in it as they were written.
+// HOT: it is too hot. FROZEN: at that slot its program stands still. HELD_UP: so many ms the host does not get on, once, right after the first disarmed packet that
+// follows an armed one ("held").
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -21,6 +23,8 @@ std::mutex g_m;
 std::map<uint32_t, uint32_t> g_mem;
 std::thread g_cpu;
 bool g_used = false;
+std::atomic<bool> g_hold{false};
+int given(const char *name) { const char *v = std::getenv(name); return v ? std::atoi(v) : 0; }
 constexpr uint32_t kCtl = 0x25000, kPkt = 0x23000, kHead = 0x32000, kMbox = 0x27800;
 double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void nap(double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); }
@@ -53,6 +57,10 @@ void send(uint32_t k) {
   if ((b[6] >> 3 & 7) != static_cast<int>(k % 7))
     SAY("stale %u\n", k);
   SAY("air %u %d %d\n", k, b[6] >> 7, s[2]);
+  static int armed = 0;
+  if (armed && !(b[6] >> 7) && given("HELD_UP"))
+    g_hold = true;
+  armed = b[6] >> 7;
 }
 
 void cpu() {
@@ -70,6 +78,13 @@ void cpu() {
       tell();
     if (mem(kCtl + 4 * 31))
       break;
+    if (given("FROZEN") && k == static_cast<uint32_t>(given("FROZEN")))
+      while (!mem(kCtl + 4 * 31))
+        nap(0.01);
+    if (given("HOT")) {
+      set(kCtl + 4 * 7, 0x500);
+      break;
+    }
     if (!there()) {
       set(kCtl + 4 * 32, mem(kCtl + 4 * 32) + 1);
       if (++none * slot > 1) {
@@ -119,6 +134,9 @@ void Cyw43Chip::reset() {
   g_mem.clear(), g_mem[kIoctlAt] = kIoctl, g_used = false;
 }
 void Cyw43Chip::ops(const std::vector<Op> &o, uint32_t *r, size_t) {
+  static bool held = false;
+  if (g_hold.exchange(false) && !held)
+    held = true, SAY("held\n"), nap(given("HELD_UP") * 1e-3);
   std::lock_guard<std::mutex> l(g_m);
   for (size_t i = 0; i < o.size(); i++) {
     const Op &x = o[i];

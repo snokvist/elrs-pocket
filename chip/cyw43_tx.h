@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <vector>
 
@@ -53,16 +54,19 @@ public:
   // Loads the chip and begins with these packets, numbers 0 and on. About 1 s, 4 more when the chip has to be started anew first
   // (after each run, and when it has slept). Throws std::runtime_error. False: not wanted any more, nothing was sent.
   bool start(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first);
-  Status status();
+  Status status(); // throws when the chip has stood still for half a second
   void packet(unsigned k, const Cyw43TxPacket &p); // number k, k - slot < kRing; in order. Numbers left out are not sent.
   // One that is there already is replaced: only while the packet before it has not ended
+  // The same for several, numbers k and on, in one go: also in place of those that are there already, so that none stays behind with older sticks
+  void packets(unsigned k, const std::vector<Cyw43TxPacket> &p);
   // From now on another head and time from packet to packet. Waits for what has been handed over to go out first; the numbers go on
   void change(const Cyw43TxHead &head, int slot_us);
-  // The same packet once more, with what has come since: it takes the first one's place if it is there in time. On the same frequency
-  void newest(unsigned k, const Cyw43TxPacket &p);
+  // The same packet once more, with what has come since: it takes the first one's place if it is there in time. On the same frequency.
+  // alone: first of all, those after it are taken away again. Whatever holds this program up then, none of them goes out after this one
+  void newest(unsigned k, const Cyw43TxPacket &p, bool alone = false);
   double due(unsigned k) const { return _t0 + k * _slot; } // when it begins, on now_s()'s clock; status() keeps it right
   // When to take what is newest(): 0.35 ms before, of which the chip has 0.07 and the way there 0.1; earlier for a while after one that came too late.
-  // status() sees that: call it once a packet, after newest()
+  // status() sees that: call it once a packet
   double last_moment(unsigned k) const { return due(k) - _early; }
   Report stop();                                  // at the next slot's end; throws when it does not end
 
@@ -73,7 +77,10 @@ private:
   double _t0 = 0, _slot = 0.02;
   double _early = kEarly;
   bool _timed = false;
-  unsigned _handed = 0, _taken = 0; // 1 + the last newest(); how many of those went out
+  std::deque<unsigned> _handed;     // newest()'s numbers whose time has not come yet
+  int _past = 0, _missed = 0;       // how many whose time has, and how many of those did not go out
+  unsigned _slot_seen = 0; // status(): the slot, and since when
+  double _seen_at = 0;
   unsigned _words = 9; // of a packet that are in use
   bool begin(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first);
 };

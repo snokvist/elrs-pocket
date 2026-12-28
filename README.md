@@ -54,7 +54,8 @@ It hands on what it gets as soon as it can, as an ExpressLRS module and receiver
 | of that, on the air | 10.8 | 5.9 | 3.3 | 1.5 |
 
 - There is no queue: the newest sticks are taken 0.35 ms before each packet goes out, somewhat earlier while the board is very busy. Should they not be
-  in the chip in time, the packet goes out with those of the one before.
+  in the chip in time, the packet goes out with those of the one before: the chip has some 40 ms of packets in store, all of them made anew each time.
+  Once a packet has said "disarmed", none from before it goes out any more, whatever holds the board up.
 - **Timing frames:** the port the sticks come from gets CRSF frames 0x3A, five a second, as from a module. A radio with EdgeTX sends its sticks right
   before they are needed then (tried with a made radio, not with a real one).
 - AUX1 is in each packet, AUX2 to AUX8 take turns: up to 7 packets more.
@@ -63,8 +64,8 @@ It hands on what it gets as soon as it can, as an ExpressLRS module and receiver
 
 **RECEIVE:** 1.9 ms from a packet's end to the serial port at 50 Hz, 1.4 at 250 (made packets, on the board).
 
-What is between a serial port and the air has realtime priority. With all four CPUs counting, 99.7 % of the packets had the newest sticks; with four
-programs reading files 96 to 99 %; none was missed.
+What is between a serial port and the air has realtime priority. With all four CPUs counting, or with four programs
+reading files, 99 % of the packets had the newest sticks (250 and 500 Hz); none was missed.
 
 ## The serial ports
 
@@ -100,7 +101,7 @@ CRSF, 8N1, both directions, the same on both.
 | USB serial port with a virtual computer on the board itself (usbip), transmitter off | channels arrive there, sticks from there are used; pulled out and plugged in again: goes on |
 | The same port with the switch at "host" | comes and goes, Ethernet stays |
 | Receive and transmit in turns, also in the middle of a start, transmitter off | each as told, no error |
-| `ctest` | the decoder on made signals, packets, ports, keys; and what must never be sent (armed after a silence or right after a start, old packets, damaged tones, anything after a stop), on a chip that is only memory |
+| `ctest` | the decoder on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
 **Not tried yet:** RECEIVE with a radio on the air in this app (the same decoder and chip code got 2384 of 2385 packets in wsdr-pocket); USB with a
 real computer and cable; the UART with anything connected; the keys by hand; a phrase whose chirps are mirrored (every second one) with a real receiver.

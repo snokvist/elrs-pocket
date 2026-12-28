@@ -300,12 +300,16 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
     // (While it still follows the old rate through its hops it would not hear that: up to 4 s after the last packet)
     static double over = -1e9;
     static int before = 0;
+    struct Over { // (however it ends)
+      bool begun = false;
+      ~Over() { over = begun ? now_s() : over; }
+    } sending;
     while (before != rate && now_s() - over < 4.3 && on(Doing::Tx, turn))
       sleep_ms(20);
     wsdr::Cyw43Tx tx;
     bool begun = false;
     for (const int other : {50, 150, 250, 500}) {
-      if (other == rate)
+      if (other == rate || (begun && !on(Doing::Tx, turn)))
         continue;
       Packer there(phrase, other);
       std::vector<wsdr::Cyw43TxPacket> say(other == 50 ? 7 : 14);
@@ -315,7 +319,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         cfg.head = there.head(), cfg.slot_us = there.mode().slot_us;
         if (!tx.start(cfg, say))
           break;
-        begun = true, since = now_s();
+        begun = sending.begun = true, before = rate, since = now_s();
       } else {
         tx.change(there.head(), there.mode().slot_us);
         const unsigned now = tx.status().slot + 2;
@@ -325,14 +329,17 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
     }
     if (!begun)
       break;
-    tx.change(pack.head(), pack.mode().slot_us);
-    std::puts("state sending");
     auto st = tx.status();
+    const bool all = on(Doing::Tx, turn) && !st.ended; // (else nothing but the announcement has been sent, and that is the end of it)
+    if (all)
+      tx.change(pack.head(), pack.mode().slot_us), st = tx.status(), std::puts("state sending");
     unsigned queued = st.slot + 1, last = 0;
     double told = 0, shown = 0, timed = 0;
     bool safe = false; // sticks with AUX1 low have been seen since it began, and since the last silence: only then they count
+    bool armed = false; // what is in store on the chip says so
+    std::vector<wsdr::Cyw43TxPacket> store;
     // Each time round is one packet: at the last moment before it goes out, the newest sticks there are
-    for (unsigned k = st.slot + 1;; k++) {
+    for (unsigned k = st.slot + 1; all; k++) {
       for (const double t = now_s(); tx.last_moment(k) < t;) // (held up, or just begun: these have gone out as they were in store)
         k++;
       sleep_until(tx.last_moment(k));
@@ -349,13 +356,17 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
       if (last)
         c = crsf::at_rest(), there = true;
       if (there) { // no sticks: nothing more is handed over, and after a second the chip ends it
-        if (k < queued)
-          pack.packet(k, c, bytes, p), tx.newest(k, p);
-        if (k + 1 < queued) // (what is in store for the next one is made anew: should that be all there is in time, it is one packet old and no more)
-          pack.packet(k + 1, c, bytes, p), tx.packet(k + 1, p);
+        const bool low = c[4] <= crsf::kMid, stored = k < queued;
+        if (stored) // (disarmed: what is in store still says armed, and must not go out after this one should this program be held up now)
+          pack.packet(k, c, bytes, p), tx.newest(k, p, low && armed);
+        armed = !low;
         ports.send(crsf::channels_frame(c), port); // (not to where they come from: an echo there would keep them alive for ever)
-        for (queued = std::max(queued, k); queued <= k + kAhead && (!last || queued < last); queued++)
-          pack.packet(queued, c, bytes, p), tx.packet(queued, p);
+        // All that is in store is made anew: should that be all there is in time, it is one packet old and no more
+        const unsigned from = k + stored;
+        store.clear();
+        for (unsigned n = from; n <= k + kAhead && (!last || n < last); n++)
+          pack.packet(n, c, bytes, p), store.push_back(p);
+        tx.packets(from, store), queued = std::max(queued, from + static_cast<unsigned>(store.size()));
       }
       st = tx.status();
       if (port >= 0 && there && !last && tick - timed > 0.2) { // as ExpressLRS's modules do it, with 0.3 ms to spare
@@ -368,7 +379,6 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         std::printf("tx %.0f %d %d\n", tick - since, there ? 0 : 1, st.temp), told = tick;
     }
     const auto r = tx.stop();
-    over = now_s(), before = rate;
     std::printf("done %u %u %u %u %d %u\n", r.slots, r.sent, r.empty, r.late, r.temp_most, r.newest);
     if (std::getenv("ELRS_TIMES"))
       std::fprintf(stderr, "times: a retune %.0f us, a packet %.0f, on %.0f, off %.0f; to spare %.2f ms; left out %u, status %x\n", r.tune_us, r.make_us, r.on_us, r.off_us, r.spare_ms, r.untuned, r.status);

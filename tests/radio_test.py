@@ -164,6 +164,60 @@ def stopped():
     r.end()
 
 
+def held_up(rate, ms, bye):
+    # the program does not get on for a while right after the first disarmed packet: what is in store on the chip then must not say armed
+    r = Radio(f"held up {ms} ms at {rate} Hz{', stopped' if bye else ''}", HELD_UP=str(ms))
+    r.say(f"rate {rate}", "mode tx")
+    r.feed(SAFE, 1.3), r.feed(ARMED, 0.5)
+    if bye:
+        r.say("mode off")
+    r.feed(ARMED if bye else SAFE, 0.8)
+    a = "".join(str(x) for _, x in r.air())
+    r.check(len(r.lines("held")) == 1 and "1" in a, "nothing was tried")
+    r.check("1" not in a[a.find("1"):].lstrip("1"), f"armed again after disarmed: {a[a.find('1'):].lstrip('1')[:30]}")
+    r.end()
+
+
+def too_hot():
+    r = Radio("too hot at the start", HOT="1")
+    r.say("mode tx")
+    r.feed(SAFE, 1.5)
+    r.check(any("hot:" in l for _, l in r.lines("error")) and not r.air(), f"says {r.lines('error')}")
+    r.end()
+
+
+def stands_still():
+    r = Radio("the chip stands still", FROZEN="60")
+    r.say("mode tx")
+    r.feed(SAFE, 2.8)
+    r.check(len(r.lines("error")) == 1 and [l for _, l in r.lines("state")][-1] == ["off"], "is not noticed")
+    r.end()
+
+
+def early_stop():
+    r = Radio("stopped while it announces its rate")
+    r.say("mode tx")
+    while not r.lines("begin") and r.now() < 3:
+        r.feed(SAFE, 0.02)
+    r.say("mode off")
+    t = r.now()
+    r.feed(SAFE, 0.8)
+    r.check(not r.air() and r.lines("sync") and r.lines("sync")[-1][0] < t + 0.2 and r.lines("end") and not r.lines("error"), "goes on")
+    r.end()
+
+
+def other_rate():
+    r = Radio("another rate")
+    r.say("rate 150", "mode tx")
+    r.feed(SAFE, 1.3)
+    r.say("mode off", "rate 500", "mode tx")
+    t = r.now()
+    r.feed(SAFE, 6)
+    begun = [x for x, _ in r.lines("begin", t)]
+    r.check(len(begun) == 1 and 4.2 < begun[0] - t < 5.5 and len(r.air(begun[0])) > 100, "does not wait for the receiver, or does not come back")
+    r.end()
+
+
 def damaged():
     r = Radio("damaged tones", DAMAGED="1")
     r.say("mode tx")
@@ -233,7 +287,8 @@ def new_phrase():
     r.end()
 
 
-tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, newest, in_turns, new_phrase]
+tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, newest, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate]
+tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True))]
 threads = [threading.Thread(target=f) for f in tests]
 for t in threads:
     t.start()

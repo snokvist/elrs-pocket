@@ -92,7 +92,7 @@ bool Cyw43Tx::begin(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &fi
   put(kHead, c.head.data(), sizeof c.head);
   for (unsigned k = 0; k < kRing; k++)
     k < first.size() ? put(place(k), first[k].data(), sizeof first[k]) : put(place(k), &kNone, sizeof kNone);
-  _slot = c.slot_us * 1e-6, _words = 1 + (c.head[1] + 3) / 4, _timed = false, _early = kEarly, _handed = _taken = 0;
+  _slot = c.slot_us * 1e-6, _words = 1 + (c.head[1] + 3) / 4, _timed = false, _early = kEarly, _handed.clear(), _past = _missed = 0, _seen_at = 0;
   put(kCtl, ctl, sizeof ctl);
   if (c.go_on && !c.go_on())
     return false;
@@ -113,17 +113,26 @@ bool Cyw43Tx::begin(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &fi
 
 Cyw43Tx::Status Cyw43Tx::status() {
   uint32_t v[4], w;
+  const double asked = now();
   ops({{kRead32, kCtl + 4 * 33, 1}, {kRead32, kMbox + 28, 1}, {kRead32, kCtl + 4 * 17, 1}, {kRead32, kCtl + 4 * 36, 1}}, v, 4);
   const double a = now();
   ops({{kRead32, kCtl + 4 * 35, 1}}, &w, 1);
   const double b = now();
+  int past = 0;
+  for (; !_handed.empty() && due(_handed.front()) < asked; past++) // (their time has come: they went out, or what was in store)
+    _handed.pop_front();
+  _past += past;
+  if (const int missed = _past - static_cast<int>(v[3]); missed > _missed)
+    _missed = missed, _early = std::min({_early + 0.2e-3, 3e-3, 0.4 * _slot});
+  else if (past)
+    _early = std::max(kEarly, _early - 2e-6 * past);
+  if (v[0] != _slot_seen || _seen_at == 0 || v[1])
+    _slot_seen = v[0], _seen_at = b;
+  else if (b - _seen_at > 0.5)
+    throw std::runtime_error("the program on the chip stands still");
   if (w && !v[1]) { // the slot's last 8 bits, and the cycles / 16 until its packet
     const unsigned k = v[0] + static_cast<unsigned>(static_cast<int8_t>((w >> 24) - v[0]));
     const double left = static_cast<int32_t>(w << 8) / 256 * 16 / (kMhz * 1e6) - k * _slot;
-    if (_handed && due(_handed - 1) < a) { // (its time has come: it went out, or the one before it)
-      _early = v[3] != _taken ? std::max(kEarly, _early - 2e-6) : std::min({_early + 0.2e-3, 3e-3, 0.4 * _slot});
-      _taken = v[3], _handed = 0;
-    }
     // It was read at some time from a to b, so slot 0 began within these; what is known already is moved no further than that asks for
     _t0 = _timed ? std::clamp(_t0, a + left, b + left) : (a + b) / 2 + left, _timed = true;
   }
@@ -141,24 +150,46 @@ void Cyw43Tx::packet(unsigned k, const Cyw43TxPacket &p) {
   ops(o);
 }
 
+void Cyw43Tx::packets(unsigned k, const std::vector<Cyw43TxPacket> &p) {
+  if (p.empty())
+    return;
+  const unsigned end = k + static_cast<unsigned>(p.size());
+  std::vector<Op> o;
+  for (unsigned i = std::max(std::min(k, _count), k - std::min(k, static_cast<unsigned>(kRing) - 1)); i < k; i++) // (as in packet())
+    o.push_back({kWrite32, place(i), kNone});
+  for (unsigned i = k; i < end;) { // (their places lie in a row, up to the last one)
+    const unsigned n = std::min(end - i, kRing - i % kRing);
+    std::vector<uint32_t> w(16 * n);
+    for (unsigned j = 0; j < n; j++)
+      std::copy_n(p[i - k + j].begin(), _words, &w[16 * j]);
+    block(o, place(i), w.data(), 4 * w.size()), i += n;
+  }
+  if (end > _count)
+    o.push_back({kWrite32, kCtl + 4 * 29, _count = end});
+  ops(o);
+}
+
 void Cyw43Tx::change(const Cyw43TxHead &head, int slot_us) {
   // (the chip reads both only for a packet and at a slot's end: with none there they can be written)
-  for (const double t = now(); status().slot < _count; sleep_ms(1))
-    if (now() - t > 1)
-      throw std::runtime_error("the program on the chip does not go on");
+  for (Status st = status(); st.slot < _count; sleep_ms(1), st = status()) // (never too long: status() throws)
+    if (st.ended)
+      return;
   std::vector<Op> o;
   block(o, kHead, head.data(), sizeof head);
   o.push_back({kWrite32, kCtl + 4 * 3, static_cast<uint32_t>(std::lround(slot_us * kMhz))});
   ops(o);
-  _slot = slot_us * 1e-6, _words = 1 + (head[1] + 3) / 4, _timed = false, _handed = 0;
+  _slot = slot_us * 1e-6, _words = 1 + (head[1] + 3) / 4, _timed = false, _past += static_cast<int>(_handed.size()), _handed.clear();
   for (const double t = now(); !_timed && now() - t < 0.1;)
-    status();
+    if (status().ended)
+      return;
 }
 
-void Cyw43Tx::newest(unsigned k, const Cyw43TxPacket &p) {
+void Cyw43Tx::newest(unsigned k, const Cyw43TxPacket &p, bool alone) {
   std::vector<Op> o;
+  if (alone && _count > k + 1)
+    o.push_back({kWrite32, kCtl + 4 * 29, _count = k + 1});
   block(o, place(k) + kNewest, p.data(), 4 * _words);
-  o.push_back({kWrite32, kCtl + 4 * 5, _handed = k + 1});
+  o.push_back({kWrite32, kCtl + 4 * 5, k + 1}), _handed.push_back(k);
   ops(o);
 }
 
