@@ -22,11 +22,6 @@ constexpr uint32_t kPsm = 0x22000, kTune = 0x24000, kCtl = 0x25000, kFreq = kCtl
 enum : uint32_t { kWritten = kCtl + 4, kLate = kCtl + 8, kSeq = kCtl + 16, kDone = kCtl + 20, kHopFreq = kCtl + 24, kGain = kCtl + 48, kError = kCtl + 56,
                   kQueued = kCtl + 80 };
 
-// The chip's gain table (ROM 0x8902b0, 0x8903e0, as cyw43-fun lists it): switch, LNA1, LNA2, gm, TIA, digital; 4 bits each
-constexpr uint32_t kGains[33] = {0x182000, 0x182001, 0x182011, 0x182021, 0x182031, 0x182041, 0x182051, 0x182061, 0x182151, 0x82151, 0x82161,
-                                 0x83151,  0x83161,  0x84151,  0x84161,  0x85151,  0x85161,  0x55151,  0x55161,  0x05151, 0x05161, 0x05351,
-                                 0x05361,  0x05362,  0x05363,  0x05364,  0x05374,  0x05384,  0x05394,  0x053a4,  0x053a5, 0x053a6, 0x053a7};
-
 double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 } // namespace
@@ -94,7 +89,7 @@ void Cyw43Rx::begin(const Cyw43Config &c) {
   }
   uint32_t ctl[64] = {0};
   ctl[9] = 8; // capture source: 20 MS/s
-  ctl[12] = kGains[std::clamp(c.gain, 0, 32)];
+  ctl[12] = gain_word(c.gain);
   ctl[15] = static_cast<uint32_t>(psm);
   put(kCtl, ctl, sizeof ctl);
   put(kFreq, hops.data(), 2 * hops.size());
@@ -161,7 +156,7 @@ void Cyw43Rx::hop_now(int entry) {
       throw std::runtime_error("the chip does not hop");
 }
 
-void Cyw43Rx::set_gain(int gain) { ops({{kWrite32, kGain, kGains[std::clamp(gain, 0, 32)]}}); }
+void Cyw43Rx::set_gain(int gain) { ops({{kWrite32, kGain, gain_word(gain)}}); }
 
 uint64_t Cyw43Rx::position() { return get(kWritten) / 2; } // (32 bits of bytes: it wraps after 7 minutes)
 

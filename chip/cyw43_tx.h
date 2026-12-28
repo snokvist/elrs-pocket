@@ -29,6 +29,9 @@ struct Cyw43TxConfig {
   int stages = 2; // of the amplifier's eight: 1, 2, 4 or 8; twice as many are about 6 dB more
   int hot = 85;   // degrees C, by the chip's own sensor, at which it stops
   bool dry = false; // everything but the transmitter
+  // For listen(): where the receiver is tuned to, whole MHz (its samples' 0 Hz), up to 80; how long it listens; its gain (Cyw43Config's)
+  std::vector<int> listen_mhz;
+  int listen_us = 0, gain = 14;
   std::function<bool()> go_on; // asked right before it would go on the air: is it still wanted?
 };
 
@@ -45,18 +48,26 @@ public:
     unsigned newest = 0; // of those sent: in their newest version
     int temp_before = 0, temp_most = 0;
     unsigned faults = 0; // on the bus, or words that did not arrive as written: 0
+    unsigned deaf = 0;   // times it was to listen and got no samples
     enum Why { Told, NoHost, Hot, NoSensor, Other } why = Told;
     unsigned status = 0; // the program's own word for it
     double spare_ms = 0; // the least time left before a packet
-    double tune_us = 0, make_us = 0, on_us = 0, off_us = 0; // the most these took
+    double tune_us = 0, make_us = 0, on_us = 0, off_us = 0, hear_us = 0, back_us = 0; // the most these took
   };
   ~Cyw43Tx();
   // Loads the chip and begins with these packets, numbers 0 and on. About 1 s, 4 more when the chip has to be started anew first
   // (after each run, and when it has slept). Throws std::runtime_error. False: not wanted any more, nothing was sent.
   bool start(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first);
   Status status(); // throws when the chip has stood still for half a second
-  void packet(unsigned k, const Cyw43TxPacket &p); // number k, k - slot < kRing; in order. Numbers left out are not sent.
-  // One that is there already is replaced: only while the packet before it has not ended
+  // Number k, k - slot < kRing; in order. Numbers left out are not sent. One that is there already is replaced: only while the packet before it has not ended
+  void packet(unsigned k, const Cyw43TxPacket &p);
+  // In place of a packet: in this slot it listens, at the place-th of listen_mhz. heard() gives the samples: 5 MS/s, I Q I Q in 8 bits, listen_bytes() a
+  // time, each beginning at a whole number of kBlock. Up to n of them, waiting at most 0.1 s; from another thread. It has to keep up: the chip holds 13 ms
+  static Cyw43TxPacket listen(int place);
+  static constexpr size_t kBlock = 8192;
+  size_t heard(int8_t *iq, size_t n);
+  void set_gain(int gain); // from the next time it listens
+  size_t listen_bytes() const { return _listen_bytes; }
   // The same for several, numbers k and on, in one go: also in place of those that are there already, so that none stays behind with older sticks
   void packets(unsigned k, const std::vector<Cyw43TxPacket> &p);
   // From now on another head and time from packet to packet. Waits for what has been handed over to go out first; the numbers go on
@@ -64,6 +75,7 @@ public:
   // The same packet once more, with what has come since: it takes the first one's place if it is there in time. On the same frequency.
   // alone: first of all, those after it are taken away again. Whatever holds this program up then, none of them goes out after this one
   void newest(unsigned k, const Cyw43TxPacket &p, bool alone = false);
+  void none_after(unsigned k); // the same for a slot that has no packet: what has been handed over for later ones does not go out any more
   double due(unsigned k) const { return _t0 + k * _slot; } // when it begins, on now_s()'s clock; status() keeps it right
   // When to take what is newest(): 0.35 ms before, of which the chip has 0.07 and the way there 0.1; earlier for a while after one that came too late.
   // status() sees that: call it once a packet
@@ -73,6 +85,8 @@ public:
 private:
   static constexpr double kEarly = 0.35e-3;
   bool _running = false;
+  int _ring = -1;
+  size_t _listen_bytes = 0;
   unsigned _count = 0; // packets the chip has been told of
   double _t0 = 0, _slot = 0.02;
   double _early = kEarly;

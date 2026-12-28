@@ -10,7 +10,7 @@ The M5Stack Cardputer Zero as an **ExpressLRS receiver and transmitter**, by its
 It needs nothing but the board: no wsdr-pocket, no waybeam-sdr. ExpressLRS 3.x, 2.4 GHz: it sends and receives at **50, 100, 150, 250,
 333 and 500 Hz**. (100 and 333 are its "Full" rates: 8 channels with 10 bits and AUX1 in every packet.)
 
-**It is a bench tool.** The transmitter is weak (estimated: -18 dBm at 2/8, -6 dBm at 8/8), has no telemetry, and was tried with one receiver in one
+**It is a bench tool.** The transmitter is weak (estimated: -18 dBm at 2/8, -6 dBm at 8/8), and was tried with one receiver in one
 room. Take the propellers off, and set up and try the receiver's failsafe first. Which rules apply to a transmitter where you are is for you to know.
 
 ## Using it
@@ -29,6 +29,7 @@ The board has no Wi-Fi while the app runs; it comes back some 5 s after. The fir
 | O | where the sticks come from: keys, USB, UART |
 | R | packets a second: 50, 100, 150, 250, 333, 500 |
 | V | power: 1, 2, 4 or 8 of the amplifier's 8 stages |
+| T | telemetry on or off |
 | Enter | begin to send. It never begins by itself |
 | Esc | stop. The last packets say "disarmed" |
 
@@ -48,7 +49,7 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 
 | | |
 |---|---|
-| "telemetry connected", "telemetry recovered" | RECEIVE: the radio's link is there, or there again |
+| "telemetry connected", "telemetry recovered" | RECEIVE: the radio's link is there, or there again. TRANSMIT: the receiver answers, or answers again |
 | "telemetry lost" | the link is lost |
 | "RF signal low", "RF signal critical" | link quality under 70 % (each 10 s), under 50 % (each 5 s) |
 | "armed", "disarmed" | AUX1 |
@@ -57,8 +58,19 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 | two long tones down | no sticks come in, or no more |
 | "warning" | an error; the page says which |
 
-"Disarmed" is said only when it comes over the air: a link lost while armed says "lost" and no more, until it is back. Whether the receiver hears this transmitter
-is not known without telemetry, so there is no word for it yet.
+"Disarmed" is said only when it comes over the air: a link lost while armed says "lost" and no more, until it is back.
+
+## Telemetry
+
+As ExpressLRS does it, one packet in so many is left out, and the receiver answers in its place: 1 in 16 at 50 Hz, 32 at 100 and 150, 64 at 250, 128 at 333 and 500.
+The chip turns from sending to receiving in 0.15 ms and back in 0.17 ms.
+
+- The page says how the receiver hears this transmitter: "heard 100%, -74 dBm". "No answer" when five in a row have not come (1.1 to 1.9 s, as a module has it): it is not there, does not hear
+  us, or its telemetry is off ("Force telemetry OFF" in its settings).
+- The radio, at the port the sticks come from, gets link statistics as from a module (CRSF 0x14), four a second, only while answers come in. The power, and the
+  signal-to-noise ratio of the way back, are not known: 0. Not tried with a real radio.
+- **Not there yet:** what else a receiver sends (battery, GPS, flight mode). It is received, and thrown away.
+- The packet right after an answer can have sticks that are one packet older.
 
 ## Delay
 
@@ -79,7 +91,7 @@ It hands on what it gets as soon as it can, as an ExpressLRS module and receiver
   before they are needed then (tried with a made radio, not with a real one).
 - AUX1 is in each packet, AUX2 to AUX8 take turns: up to 14 packets more. At 100 and 333 Hz AUX2 to AUX5 are in each packet too, and AUX6 to AUX8 are not sent.
 - **A new rate:** a receiver stays at the rate it had last, and the one tried here did not look for others within 45 s. So before it sends, the app tells it
-  on all the others where to go (0.5 s). When the rate was changed it first waits until the receiver has given up the old link (4 s).
+  on all the others where to go (0.5 s). The link then begins on the channel where receivers wait: most are there 0.1 s later, some after one more round of the channels (1 to 3 s). When the rate was changed it first waits until the receiver has given up the old link (4 s).
 
 **RECEIVE:** 1.9 ms from a packet's end to the serial port at 50 Hz, 1.4 at 250 (made packets, on the board).
 
@@ -107,10 +119,10 @@ CRSF, 8N1, both directions, the same on both.
 - **AUX1 is on or off**, with 16 channels too: every packet says which.
 - **USB with nobody reading:** nothing is kept while no computer is connected. When one is, but no program reads the port, some 20 frames wait in the USB
   controller: a program that opens the port later should throw away what comes in the first 0.1 s.
-- **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least three a second. It begins to send when AUX1 is low, and says "disarmed" for the first 0.1 s in any case. When none comes for half a
+- **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least three a second. It begins to send when AUX1 is low, and says "disarmed" in all packets of the first 0.1 s in any case. When none comes for half a
   second it stops sending; it begins again by itself once they are back **and AUX1 has been low**. The same if AUX1 goes high while the chip still starts.
   The port they come from does not get the channels back: an echo would keep them alive.
-- While receiving, what comes in is not used: there is no telemetry.
+- While receiving, what comes in is not used: nothing is sent back to the radio.
 - The Grove port's 5 V is off, and this app leaves it so (Settings > ExtPort). Do not switch it on if what you connect has power of its own.
 - The UART's bits were measured 1 to 2.5 % longer than they should be, which serial receivers allow for.
 - If M5Stack's ADB is on, the USB port is taken, and this app does without.
@@ -130,7 +142,8 @@ CRSF, 8N1, both directions, the same on both.
 | The same port with the switch at "host" | comes and goes, Ethernet stays |
 | Receive and transmit in turns, also in the middle of a start, transmitter off | each as told, no error |
 | TRANSMIT at 100 and 333 Hz to a real ExpressLRS receiver | 64 of 75 jumps of a stick; the 11 others: 10 came before it had the link (once it took 5.3 s), 1 not cleared up. Armed four times at each, disarmed each time |
-| `ctest` | the decoder on made signals, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
+| Telemetry from a receiver in the same room | read at all six rates, the first 0.5 to 2.5 s after it began to send; the quality it reports: 99 to 100 % |
+| `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
 **Not tried yet:** RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
 nothing at the other end, not cleared up yet); timing frames with a real EdgeTX radio; a phrase whose chirps are mirrored (every second one) with a real receiver; range, long runs.

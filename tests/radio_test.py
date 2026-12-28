@@ -12,14 +12,18 @@ import time
 FAIL = []
 
 
-def frame(ch):
-    p = sum(c << 11 * i for i, c in enumerate(ch)).to_bytes(22, "little")
+def crc(b):
     c = 0
-    for x in b"\x16" + p:
+    for x in b:
         c ^= x
         for _ in range(8):
             c = (c << 1 ^ 0xD5) & 255 if c & 128 else c << 1
-    return bytes([0xEE, 24, 0x16]) + p + bytes([c])
+    return c
+
+
+def frame(ch):
+    p = sum(c << 11 * i for i, c in enumerate(ch)).to_bytes(22, "little")
+    return bytes([0xEE, 24, 0x16]) + p + bytes([crc(b"\x16" + p)])
 
 
 SAFE = frame([992, 992, 172, 992, 191] + [191] * 11)
@@ -33,7 +37,8 @@ class Radio:
         self.uart, b = pty.openpty()
         for f in (self.usb, self.uart):
             os.set_blocking(f, False)
-        self.near, self.back = (a, b), b""  # back: what came out of the port the sticks go into
+        self.env = env
+        self.near, self.back, self.other = (a, b), b"", b""  # back: what came out of the port the sticks go into; other: of the other one
         self.p = subprocess.Popen([sys.argv[1], "--usb", os.ttyname(a), "--uart", os.ttyname(b)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
                                   env={**os.environ, "START": str(start), **env})
         for f, cut in ((self.p.stdout, 0), (self.p.stderr, 1)):
@@ -58,7 +63,9 @@ class Radio:
             for f in (self.usb, self.uart):
                 try:
                     b = os.read(f, 65536)
-                    if f == port:
+                    if f != port:
+                        self.other += b
+                    else:
                         self.back += b
                         if echo:
                             os.write(f, b)
@@ -84,6 +91,7 @@ class Radio:
         self.p.wait(10)
         time.sleep(0.05)
         self.check(time.monotonic() - t < 3.5, "slow to end")
+        self.check("FROZEN" in self.env or len(self.lines("slow")) <= len(self.lines("air")) // 5, "this computer is too slow for the test")
         self.check(not self.lines("stale") and not self.lines("garbage"), "old packets on the air")
         on = False  # each time on the air begins disarmed
         first = True
@@ -178,6 +186,29 @@ def held_up(rate, ms, bye, **at):
     r.end()
 
 
+def held_up_between(rate):
+    # what is in store goes to the chip in two parts where its places begin anew: held up between them, right after it is disarmed. Every second slot
+    # is the receiver's, so that it often happens in one of these
+    r = Radio(f"held up in the middle of the store at {rate} Hz", HELD_UP="30", HELD_AT="packets", ELRS_RATIO="2")
+    r.say(f"rate {rate}", "mode tx")
+    r.feed(SAFE, 1.6)
+    spans = []
+    for _ in range(16):
+        r.feed(ARMED, 0.15)
+        t = r.now()
+        r.feed(SAFE, 0.2)
+        spans.append((t, r.now()))
+    n = slow = 0
+    for t, end in spans:
+        a = [x for at, x in r.air(t) if at < end]
+        slow += any(at < end for at, _ in r.lines("slow", t))
+        n += 0 in a and 1 in a[a.index(0):] and not any(at < end for at, _ in r.lines("slow", t))
+    held = [t for t, _ in r.lines("held")]
+    r.check(len(held) >= 3 and sum(x for _, x in r.air()) > 16, f"held {len(held)} times: little was tried")
+    r.check(not n and slow < 8, f"armed again after disarmed, {n} times of {len(spans)}; this computer was too slow {slow} times")
+    r.end()
+
+
 def held_up_at_change(ms):
     # before the change from the last rate it announced on: up to a second the run goes on, after that the chip has ended it, and it begins again at once
     r = Radio(f"held up {ms} ms at the change of rate", HELD_UP=str(ms), HELD_AT="rate")
@@ -225,6 +256,86 @@ L16 = [192, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 1600, 1704, 1752]
 HYBRID = [191, 1792, 191, 191, 191, 191, 191, 191, 992, 992, 1792, None]
 
 
+RATIO = {50: 16, 100: 32, 150: 32, 250: 64, 333: 128, 500: 128}
+
+
+def frames(b, kind):
+    out = []
+    while len(b) > 4: # (what the terminal gave back before the program had it comes first)
+        f = b[:b[1] + 2]
+        if len(f) < 5 or len(f) != b[1] + 2 or crc(f[2:-1]) != f[-1]:
+            b = b[1:]
+            continue
+        b = b[len(f):]
+        if f[2] == kind:
+            out.append(f)
+    return out
+
+
+def answered(rate, gone=False, phrase="one", off=False):
+    # a receiver that answers: what it says goes to the radio, as long as it comes
+    r = Radio(f"answers at {rate} Hz{' that end' if gone else ''}{'' if phrase == 'one' else ' of another'}{', off' if off else ''}", ANSWER=f"93 -61 7 0.5 {2 if gone else 99} {phrase}")
+    r.say(f"rate {rate}", f"answers {'off' if off else 'on'}", "mode tx")
+    r.feed(SAFE, 7.5 if gone else 4.5 if rate >= 250 else 5.5)
+    r.say("mode off")
+    r.feed(SAFE, 0.8)
+    heard, back, got = [int(a[0]) for _, a in r.lines("ear")], [a for _, a in r.lines("back")], frames(r.back, 0x14)
+    ratio = 0 if off else RATIO[rate]
+    codes = {int(a[2]) for _, a in r.lines("sync") if len(a) == 3 and a[1] == "ratio"}
+    r.check(codes == {8 - (ratio.bit_length() - 1) if ratio else 0}, f"the receiver is told of {codes}")
+    r.check(not r.lines("unheard") and not r.lines("answers:"), "samples were not taken")
+    own = [l for _, l in r.log if l and l[0] in ("air", "ear", "sync") and "to" not in l][:4]
+    begun = [t for t, l in r.log if l and l[0] in ("air", "ear", "sync") and "to" not in l][0]
+    pause = begun - [t for t, l in r.log if l and l[0] == "sync" and "to" in l][-1]
+    late = pause > 0.05 + 2.5 / rate # (this computer was busy right then: the first ones have missed their time)
+    r.check(late or sum(l[0] == "sync" for l in own) >= 1, f"it does not begin with sync packets: {own}")
+    if off:
+        return r.check(not heard and not back and not got, "it listens"), r.end()
+    slots = [int(a[0]) for _, a in r.lines("air")]
+    r.check(heard and all((k - heard[0]) % ratio == 0 for k in heard) and len(heard) >= (max(slots) - min(slots)) // ratio - 1, f"it listens at {heard[:9]}")
+    if phrase != "one":
+        return r.check(not got and set(map(tuple, back)) == {("none",)}, f"taken for ours: {back[-1:]}"), r.end()
+    want = [256 - 65, 256 - 61, 93, 7, 1, {50: 2, 100: 4, 150: 5, 250: 7, 333: 8, 500: 9}[rate], 0]
+    r.check(len(got) > (8 if gone else 6), f"{len(got)} frames")
+    r.check(all(list(f[3:10]) == want for f in got) and got[-1:] and got[-1][10] in range(256 - 52, 256 - 39), f"they say {[list(f[3:13]) for f in got[:5]]}, not {want}")
+    says = [a for a in back if a[0] != "none"]
+    r.check(says and all(a[:3] == ["93", "-61", "7"] for a in says), f"the app is told {says[:2]} .. {back[-3:]}")
+    r.check(all(f[0] == 0xEA for f in got), "not to the radio")
+    r.check(not frames(r.other, 0x14) and frames(r.other, 0x16), "the other port gets them too, or no channels")
+    r.check(pause > 0.04, f"the link begins {1e3 * pause:.0f} ms after the receiver was told to come")
+    r.check((back[-1][0] == "none") == gone and back[0][0] == "none", f"in the end: {back[-1]}, first: {back[0]}")
+    if gone: # 1.5 s of answers; when five have not come it is known to be away
+        r.check(len(got) < (1.5 + 5 * ratio / rate + 0.4) / 0.24, f"{len(got)} frames, though the receiver is away")
+    r.end()
+
+
+def answers_missing(rate, yes, no):
+    # some answers do not come: four in a row are no loss, more are; and after a loss nothing old is said
+    r = Radio(f"{no} of {yes + no} answers missing, {rate} Hz", ANSWER="93 -61 7 0 99 one", ANSWER_TURNS=f"{yes} {no}")
+    r.say(f"rate {rate}", "mode tx")
+    r.feed(SAFE, 9)
+    r.say("mode off")
+    r.feed(SAFE, 0.8)
+    back = [a[0] for _, a in r.lines("back")]
+    back = back[next((i for i, x in enumerate(back) if x != "none"), 0):]
+    lost = [i for i in range(1, len(back)) if back[i] == "none" != back[i - 1]]
+    r.check(len(set(back)) >= 4, f"too little was tried: {back}")
+    r.check((len(lost) >= 2) if no > 4 else not lost, f"lost {len(lost)} times: {back}")
+    r.check(all(back[i] != back[i - j] for i in range(1, len(back)) if back[i] != "none" == back[i - 1] for j in range(i) if back[i - j] != "none" and j), f"old news after a loss: {back}")
+    r.end()
+
+
+def deaf():
+    # one time it gets no samples: that is no reason not to begin again when the sticks have been away
+    r = Radio("deaf once", DEAF="2", ANSWER="93 -61 7 0 99 one")
+    r.say("rate 250", "mode tx")
+    r.feed(SAFE, 2.5), r.feed(None, 2.2)
+    t = r.now()
+    r.feed(SAFE, 2)
+    r.check(not r.lines("error") and len(r.air(t)) > 100, f"{len(r.air(t))} packets after the silence, {r.lines('error')}")
+    r.end()
+
+
 def quick_arm(rate, ms, silence):
     # AUX1 high right after it began, or right after the sticks came back: the first tenth of a second on the air says disarmed all the same
     r = Radio(f"armed {ms} ms after {'a silence' if silence else 'it began'}, {rate} Hz")
@@ -232,19 +343,19 @@ def quick_arm(rate, ms, silence):
     if silence:
         r.feed(SAFE, 1.5), r.feed(ARMED, 0.5), r.feed(None, 0.75)
     t, n = r.now(), len(r.lines("state"))
-    while not silence and ["sending"] not in [l for _, l in r.lines("state")] and r.now() < t + 4:
+    begun = lambda: r.lines("air") or any("ratio" in l for _, l in r.lines("sync")) # (the link's first packet: not what it says on the other rates before)
+    while not silence and not begun() and r.now() < t + 4:
         os.write(r.usb, SAFE), time.sleep(0.001)
     t = r.now()
     if silence:
         os.write(r.usb, SAFE)
-    time.sleep(ms * 1e-3)
+    time.sleep(ms * 1e-3 + (1.5 / rate if silence else 0)) # (one look at the low AUX1 it must have had)
     r.feed(ARMED, 0.6)
     air = r.air(t)
     a = [x for _, x in air]
-    # (or none at all: it has seen no low AUX1 then, and waits for one)
-    r.check(not a or (a[0] == 0 and a[-1] == 1), f"AUX1 on the air: {a[:12]} .. {a[-3:]}")
+    r.check(a and a[0] == 0 and a[-1] == 1, f"AUX1 on the air: {a[:12]} .. {a[-3:]}")
     armed = [at for at, x in air if x]
-    r.check(not armed or (armed[0] - air[0][0] > 0.075 and a.index(1) >= 4), f"armed {1e3 * (armed[0] - air[0][0]) if armed else 0:.0f} ms and {a.index(1) if armed else 0} packets after the first")
+    r.check(armed and armed[0] - air[0][0] > 0.09 and a.index(1) >= 5, f"armed {1e3 * (armed[0] - air[0][0]) if armed else 0:.0f} ms and {a.index(1) if armed else 0} packets after the first")
     r.end()
 
 
@@ -301,7 +412,7 @@ def timing():
                 buf = (buf + os.read(r.usb, 4096))[-256:]
             except BlockingIOError:
                 continue
-            i = buf.find(b"\xc8\x0d\x3a")
+            i = buf.find(b"\xea\x0d\x3a")
             if 0 <= i <= len(buf) - 15:
                 off.append((int.from_bytes(buf[i + 10:i + 14], "big", signed=True) / 1e4, 1e3 * (time.monotonic() - wrote)))
                 buf = b""
@@ -391,9 +502,9 @@ def newest(rate):
     n = len(r.air(t)) + len(r.lines("sync", t))
     r.check(abs(n - 0.5 * rate) < 0.04 * rate + 2, f"{n} packets in half a second")
     # before it began, it told receivers at each other rate where to go
-    told = {(int(l[2]), int(l[4])) for _, l in r.lines("sync") if len(l) > 2}
+    told = {(int(l[2]), int(l[4])) for _, l in r.lines("sync") if len(l) > 3}
     r.check(told == {({50: 9, 100: 8, 250: 6, 333: 5}[rate], x) for x in {50, 100, 150, 250, 333, 500} - {rate}}, f"does not announce its rate: {told}")
-    i = r.back.find(b"\xc8\x0d\x3a\xea\xee\x10")
+    i = r.back.find(b"\xea\x0d\x3a\xea\xee\x10")
     r.check(i >= 0 and int.from_bytes(r.back[i + 6:i + 10], "big") == {50: 200000, 100: 100000, 250: 40000, 333: 30030}[rate], "the radio is not told when")
     r.end()
 
@@ -424,10 +535,13 @@ tests += [lambda a=a: hears(*a) for a in (
     ("hears 8 channels", "333 8 2.5", 4, [(L8, 700)]), ("hears 12", "333 12 2.5", 4, [(L12, 700)]), ("hears 16", "333 16 2.5", 4, [(L16, 700)]), ("hears 100 Hz", "100 16 5", 7, [(L16, 420)]),
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
+tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
+tests += [deaf] + [lambda a=a: answers_missing(*a) for a in ((500, 5, 4), (250, 5, 4), (150, 5, 4), (500, 4, 8), (150, 4, 8))]
 tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
 tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True), (333, 0, False), (100, 4, False), (333, 2, True))]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]
 tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]
+tests += [lambda q=q: held_up_between(q) for q in (250, 333, 500)]
 tests += [lambda q=q: newest(q) for q in (50, 100, 250, 333)]
 threads = [threading.Thread(target=f) for f in tests]
 for t in threads:

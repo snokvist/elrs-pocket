@@ -53,9 +53,14 @@ static void test_crsf() {
   CHECK(got == 1 && c == d);
   const std::vector<std::pair<int, int>> rates = {{50, 2}, {100, 4}, {150, 5}, {250, 7}, {333, 8}, {500, 9}}; // ExpressLRS's numbers
   for (const auto &[hz, number] : rates)
-    CHECK(crsf::link_frame({-87, 99, hz})[8] == number);
-  const auto l = crsf::link_frame({-87, 99, 50});
+    CHECK(crsf::link_frame(crsf::Link{-87, 99, hz})[8] == number);
+  const auto l = crsf::link_frame(crsf::Link{-87, 99, 50});
   CHECK(l.size() == 14 && l[2] == 0x14 && l[3] == 87 && l[5] == 99 && l[8] == 2);
+  crsf::Both both;
+  both.dbm1 = -74, both.dbm2 = -80, both.quality = 98, both.snr = -6, both.antenna = 1, both.rate_hz = 333, both.down_dbm = -91, both.down_quality = 96;
+  const auto m = crsf::link_frame(both);
+  CHECK((m.size() == 14 && std::vector<uint8_t>(m.begin() + 2, m.end() - 1) == std::vector<uint8_t>{0x14, 256 - 74, 256 - 80, 98, 250, 1, 8, 0, 256 - 91, 96, 0}));
+  CHECK(l[0] == 0xC8 && m[0] == 0xEA); // (to a flight controller, to a radio)
 }
 
 static void test_packets() {
@@ -139,7 +144,7 @@ static void test_rates() { // what differs from one rate to the next
   CHECK(threw);
   // to the radio: 4 ms a packet, and it was 0.1 ms late
   const crsf::Frame f = crsf::timing_frame(0.004, -0.0001);
-  const uint8_t want[14] = {0xC8, 13, 0x3A, 0xEA, 0xEE, 0x10, 0, 0, 0x9C, 0x40, 0xFF, 0xFF, 0xFC, 0x18};
+  const uint8_t want[14] = {0xEA, 13, 0x3A, 0xEA, 0xEE, 0x10, 0, 0, 0x9C, 0x40, 0xFF, 0xFF, 0xFC, 0x18};
   CHECK(f.size() == 15 && std::equal(want, want + 14, f.begin()));
 }
 
@@ -440,8 +445,19 @@ static void test_ear() { // what is heard, and that nothing is said twice, or th
   CHECK((for_s(1) == List{Sound::Begin, Sound::Armed}));
   n.aux1 = false;
   CHECK(for_s(0.2) == List{Sound::Disarmed});
-  n.state = "off";
+  n.hears = true, n.quality = 100; // the receiver answers, goes, and comes again
+  CHECK(for_s(3) == List{Sound::Connected});
+  n.quality = 60;
+  CHECK((for_s(15) == List{Sound::Low, Sound::Low}));
+  n.hears = false, n.quality = 0;
+  CHECK(for_s(9) == List{Sound::Lost});
+  n.hears = true, n.quality = 100;
+  CHECK(for_s(3) == List{Sound::Recovered});
+  n.state = "off", n.hears = false;
   CHECK(for_s(2) == List{Sound::End});
+  n.state = "sending", for_s(1), n.hears = true;
+  CHECK(for_s(3) == List{Sound::Connected}); // (another time on the air)
+  n.state = "off", n.hears = false, for_s(2);
   n.state = "sending", for_s(1);
   n.state = "off", n.error = true;
   CHECK(for_s(5) == List{Sound::Error});
@@ -488,24 +504,31 @@ static void test_app() {
     app::App a(d + "/radio", d, d);
     app::Input in;
     a.begin();
-    CHECK(wait(a, in, "phrase one\nuart off\nsource usb\nstages 4\nrate 50\nmode rx\n"));
+    CHECK(wait(a, in, "phrase one\nuart off\nsource usb\nstages 4\nrate 50\nanswers on\nmode rx\n"));
     key(a, KEY_R); // (nothing to choose while receiving)
     key(a, KEY_TAB);
     CHECK(wait(a, in, "mode rx\nmode off\n"));
     for (const int rate : {100, 150, 250, 333, 500, 50, 100, 150, 250}) {
       key(a, KEY_R);
-      CHECK(wait(a, in, "rate " + std::to_string(rate) + "\n"));
+      CHECK(wait(a, in, "rate " + std::to_string(rate) + "\nanswers on\n"));
       app::Settings s;
       s.load();
       CHECK(s.rate == rate);
     }
+    key(a, KEY_T);
+    CHECK(wait(a, in, "answers off\n"));
+    app::Settings kept;
+    kept.load();
+    CHECK(!kept.answers);
+    key(a, KEY_T);
+    CHECK(wait(a, in, "answers on\n"));
     a.draw(c);
     key(a, KEY_ENTER);
     CHECK(wait(a, in, "mode tx\n"));
     for (int i = 0; i < 40; i++, ::usleep(5000)) // (until it has read "sending")
       a.step(in, 0.005);
     a.draw(c);
-    key(a, KEY_R), key(a, KEY_V), key(a, KEY_O); // not while it sends
+    key(a, KEY_R), key(a, KEY_V), key(a, KEY_O), key(a, KEY_T); // not while it sends
     const auto heard = [&](app::App &x, double s) { // sounds played by then
       for (int i = 0; i < s * 200; i++, ::usleep(5000))
         x.step(in, 0.005);
@@ -522,7 +545,7 @@ static void test_app() {
     CHECK(wait(a, in, "mode tx\nmode off\n"));
     CHECK(heard(a, 0.3) == before); // off: the end is not heard
     s.load();
-    CHECK(s.rate == 250 && s.stages == 4 && s.source == "usb" && !s.sound);
+    CHECK(s.rate == 250 && s.stages == 4 && s.source == "usb" && !s.sound && s.answers);
     app::Speaker one(std::string(SOURCE_DIR) + "/third_party/edgetx-sounds"), none(d); // a word, and without its file the tones
     for (app::Speaker *x : {&one, &none}) {
       x->play(app::Sound::Armed);
@@ -660,6 +683,10 @@ static void test_heard() {
   CHECK(heard(high, 0.7) == "swalert.wav ");
   CHECK(heard("tx 0 0 40", 1) == "--raw "); // the sticks stay away
   CHECK(heard("state starting", 0.2).empty() && heard("state sending", 0.2) == "--raw " && heard(low, 0.3).empty() && heard(high, 0.2) == "armed.wav " && heard(low, 0.2) == "disarm.wav ");
+  // The receiver answers, then does not, then does
+  CHECK(heard("back none", 0.1).empty() && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemco.wav " && heard("back none", 0.2) == "telemko.wav " && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemok.wav ");
+  heard("state off", 0.2), key(KEY_ENTER), heard("state waiting", 0.05), heard("state starting", 0.05); // (another run: it has to answer first)
+  CHECK(heard("state sending", 0.5) == "--raw ");
   // What changes while it sends is written when it is off the air, also when the app ends then
   script(d + "/pw-play", "echo \"${1##*/}\" >> " + d + "/heard\ntrap 'echo cut >> " + d + "/heard; exit' TERM\nsleep 1 &\nwait\n");
   CHECK(heard(high, 0.2) == "armed.wav ");

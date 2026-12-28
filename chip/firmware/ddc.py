@@ -13,17 +13,18 @@ x[n] * (-j)^n is only a choice of I or Q and a sign, so a sum of four costs 8 ad
 bits SHIFT to SHIFT + 7: a signal over full scale wraps, it does not clip. A block of 64 samples is copied into shared memory
 by the MAC's copy engine while the one before is worked on: 16 results in 512 cycles at 164 MHz, with some 10 % to spare.
 
-  ddc.py [SHIFT [count]]   count: every second result is a running number instead, for tests of the way to the host
+  ddc.py [SHIFT [count|short]]   short: rings of 1024 words instead of 4096 (chip/tx: the rest is the transmitter's); count: every second result is a running number instead, for tests of the way to the host
 
 How to read the ring, the copy engine and .rest: docs/psm.md of cyw43-fun (MIT, (c) 2026 Vladimir Smitka)."""
 import sys
 
 SHIFT = int(sys.argv[1]) if len(sys.argv) > 1 else 4
 COUNT = "count" in sys.argv
+RING = 1024 if "short" in sys.argv else 4096  # words of the capture ring, and of the output after it
 B = 64      # samples a block
 BUF = 0x40  # shared memory, in words of 16 bits
 
-print("""
+print(f"""
 MAXLAG = [0]
 LATE   = [1]
 place = r1
@@ -38,12 +39,12 @@ M     = r9
 S     = r10
 num   = r11
 LIM   = r12
-    mov 0x0FFF, M
-    mov 0x7FFF, S
+    mov {RING - 1:#x}, M
+    mov {8 * RING - 1:#x}, S
     mov 0, words
-    mov 0x4000, out
+    mov {4 * RING:#x}, out
     mov 0, num
-    mov 3900, LIM""")
+    mov {RING - 196}, LIM""")
 print(f"""begin:
     and NEWEST, M, place
     nand place, {B - 1}, place
@@ -93,7 +94,7 @@ def block(name, this, other, following):
         print(result(other + 2 * k + 8, 1))
         print("    add out, 4, out")
     print(f"""    and out, S, out
-    orx 0, 14, 1, out, out
+    orx 0, {(4 * RING).bit_length() - 1}, 1, out, out
     add words, {B // 8}, words
     mov words, REPORT
 {name}_busy:

@@ -30,6 +30,8 @@ protected:
   std::string _if;  // the network interface
   int _ops = -1;
 
+  int open_ring(uint32_t at, uint32_t bytes, uint32_t written); // samples to read(): a ring in the chip's memory, and the word that says how many bytes went into it
+  static uint32_t gain_word(int step); // 0..32, 3 dB each: the receiver's gain as the chip's program takes it
   static double now();
   static std::string find(std::string *ifname);
   // The same, waiting for it: some time after a run the driver notices that the firmware stands still, and starts the chip anew by itself
