@@ -24,7 +24,7 @@ protected:
   struct Op {
     uint32_t op, addr, val;
   };
-  enum : uint32_t { kRead32 = 1, kWrite16 = 2, kWrite32 = 3 };
+  enum : uint32_t { kRead32 = 1, kWrite16 = 2, kWrite32 = 3, kBlock = 5 }; // (kBlock: see block())
   static constexpr uint32_t kMagic = 0x57534452, kIoctl = 0x81a3c9, kIoctlAt = 0x5ca24; // wlc_ioctl, and the firmware's pointer to it
   std::string _dir; // the driver's debugfs directory
   std::string _if;  // the network interface
@@ -42,6 +42,7 @@ protected:
   void ops(const std::vector<Op> &o, uint32_t *r = nullptr, size_t n = 0);
   uint32_t get(uint32_t addr);
   void put(uint32_t addr, const void *data, size_t bytes);
+  static void block(std::vector<Op> &o, uint32_t addr, const void *data, size_t bytes); // words to its memory, as one transfer
 };
 
 } // namespace wsdr

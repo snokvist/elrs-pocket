@@ -53,7 +53,7 @@ diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fwvid.c b/drivers/ne
 diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
 --- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
 +++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
-@@ -3407,6 +3407,218 @@
+@@ -3407,6 +3407,228 @@
  	return 0;
  }
  
@@ -151,6 +151,16 @@ diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net
 +		case 4: /* delay, us */
 +			usleep_range(min(o[i].val, 100000u),
 +				     min(o[i].val, 100000u) + 20);
++			break;
++		case 5: /* val bytes from the entries after this one, in one go */
++			k = DIV_ROUND_UP(o[i].val, sizeof(*o));
++			if (!k || o[i].val % 4 || k >= cnt - i) {
++				err = -EINVAL;
++				break;
++			}
++			err = brcmf_sdiod_ramrw(sd, true, o[i].addr,
++						(u8 *)&o[i + 1], o[i].val);
++			i += k;
 +			break;
 +		default:
 +			err = -EINVAL;
@@ -272,7 +282,7 @@ diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net
  static void brcmf_sdio_debugfs_create(struct device *dev)
  {
  	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
-@@ -3425,6 +3637,9 @@
+@@ -3425,6 +3647,9 @@
  				brcmf_debugfs_sdio_count_read);
  	debugfs_create_u32("console_interval", 0644, dentry,
  			   &bus->console_interval);

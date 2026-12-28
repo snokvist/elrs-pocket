@@ -57,7 +57,7 @@ static void test_packets() {
     Unpacker un;
     crsf::Channels in = crsf::at_rest(), out;
     uint8_t b[kBytes];
-    uint32_t w[64];
+    Packer::Packet w;
     int syncs = 0, known_after = -1;
     for (unsigned k = 0; k < 2000; k++) {
       if (k % 20 == 0) {
@@ -69,7 +69,7 @@ static void test_packets() {
         in[11] = rng() % 2 ? crsf::kHigh : crsf::kLow;
       }
       pack.packet(k, in, b, w);
-      CHECK(seed_of(b) == link_seed(uid) && w[1] == 35 && pack.los()[w[0]] == 2398 + hop_sequence(uid)[k / static_cast<unsigned>(pack.mode().hop_every) % kHopLength]);
+      CHECK(seed_of(b) == link_seed(uid) && pack.los()[w[0]] == 2398 + hop_sequence(uid)[k / static_cast<unsigned>(pack.mode().hop_every) % kHopLength]);
       if (packet_type(b) == kSync) {
         syncs++;
         continue;
@@ -88,6 +88,43 @@ static void test_packets() {
     un.forget();
     CHECK(!un.packet(b, 0, 0, link_seed(uid), out));
   }
+}
+
+static void test_rates() { // what differs from one rate to the next
+  const std::array<int, 4> rate = {50, 150, 250, 500}, number = {9, 7, 6, 4}, sf = {8, 7, 6, 5};
+  for (size_t i = 0; i < 4; i++) {
+    Packer pack("cardputer bench a", rate[i]);
+    const Mode &m = pack.mode();
+    const auto h = pack.head();
+    CHECK(static_cast<int>(h[0]) == m.preamble + 5 + m.fine_syms && static_cast<int>(h[1]) == m.payload_syms && static_cast<int>(h[3]) == sf[i]);
+    CHECK((h[2] & 0xffff) == 53248u >> sf[i] && h[2] >> 16 == 65536 / (h[2] & 0xffff) - 1);
+    uint8_t b[kBytes], back[kBytes];
+    Packer::Packet p;
+    int syncs = 0;
+    for (unsigned k = 0; k < static_cast<unsigned>(80 * m.hop_every); k++) {
+      pack.packet(k, crsf::at_rest(), b, p);
+      std::vector<int> sy;
+      for (int j = 0; j < m.payload_syms; j++)
+        sy.push_back(static_cast<int>(p[static_cast<size_t>(1 + j / 4)] >> (8 * (j % 4)) & 255));
+      CHECK(bytes_from_symbols(sy.data(), m, back) && std::equal(b, b + kBytes, back));
+      if (packet_type(b) == kSync) {
+        syncs++;
+        CHECK(b[3] >> 4 == number[i] && b[2] == (k & 255));
+      }
+    }
+    CHECK(syncs == m.hop_every / 2);
+  }
+  bool threw = false;
+  try {
+    Packer("x", 100);
+  } catch (const std::exception &) {
+    threw = true;
+  }
+  CHECK(threw);
+  // to the radio: 4 ms a packet, and it was 0.1 ms late
+  const crsf::Frame f = crsf::timing_frame(0.004, -0.0001);
+  const uint8_t want[14] = {0xC8, 13, 0x3A, 0xEA, 0xEE, 0x10, 0, 0, 0x9C, 0x40, 0xFF, 0xFF, 0xFC, 0x18};
+  CHECK(f.size() == 15 && std::equal(want, want + 14, f.begin()));
 }
 
 static void test_wide() { // "wide" switches: which one it is, the packet counter says
@@ -170,7 +207,7 @@ static void test_keys() {
 }
 
 int main() {
-  test_crsf(), test_packets(), test_wide(), test_ports(), test_keys();
+  test_crsf(), test_packets(), test_rates(), test_wide(), test_ports(), test_keys();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

@@ -13,13 +13,14 @@
 namespace wsdr {
 namespace {
 // The chip's memory while it sends (tx/tx.c)
-constexpr uint32_t kPsm = 0x22000, kCtl = 0x25000, kCode = 0x26000, kHook = 0x27000, kMbox = 0x27800, kLib = 0x28000, kPick = 0x30000, kPkt = 0x32000, kFreq = 0x37000;
+constexpr uint32_t kPsm = 0x22000, kCtl = 0x25000, kCode = 0x26000, kHook = 0x27000, kMbox = 0x27800, kLib = 0x28000, kPick = 0x30000, kPkt = 0x23000, kHead = 0x32000, kFreq = 0x37000;
 constexpr uint32_t kMacReset = 0x18101800; // bit 0: the MAC is in reset, which the firmware does to it after some seconds without work
 constexpr double kMhz = 163.2;
 // What cancels the carrier's rest and the image best on the one board measured; the same all over the band
 constexpr int kCarrierI = -8, kCarrierQ = 70, kIqA = 14, kIqB = 6;
-// A packet that the chip leaves out: more symbols than there are
-constexpr uint32_t kNone[4] = {0, 99, 0, 0};
+constexpr uint32_t kNone = 0xffffffff; // a packet that the chip leaves out
+constexpr uint32_t place(unsigned k) { return kPkt + 64 * (k % Cyw43Tx::kRing); }
+constexpr uint32_t kNewest = 64 * Cyw43Tx::kRing; // from a packet's place to its newest version's
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 } // namespace
 
@@ -31,8 +32,8 @@ Cyw43Tx::~Cyw43Tx() {
   }
 }
 
-bool Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<uint32_t> &first) {
-  if (c.los_mhz.empty() || c.los_mhz.size() > 80 || c.tones.size() != 8192 || c.picks.size() != 4992 || first.empty() || first.size() % kWords || first.size() > kRing * kWords ||
+bool Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first) {
+  if (c.los_mhz.empty() || c.los_mhz.size() > 80 || c.tones.size() != 8192 || c.picks.size() != 4992 || first.empty() || first.size() > kRing || c.head[0] > 32 || c.head[1] > 32 ||
       (c.stages != 1 && c.stages != 2 && c.stages != 4 && c.stages != 8))
     throw std::runtime_error("Cyw43TxConfig: not a transmitter's");
   for (const int f : c.los_mhz)
@@ -66,7 +67,7 @@ bool Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<uint32_t> &first) 
 }
 
 // False: it has not started, and must not any more: only a reset may follow
-bool Cyw43Tx::begin(const Cyw43TxConfig &c, const std::vector<uint32_t> &first) {
+bool Cyw43Tx::begin(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first) {
   namespace fw = cyw43_tx_fw;
   std::vector<uint16_t> freq;
   for (const int f : c.los_mhz) {
@@ -87,10 +88,11 @@ bool Cyw43Tx::begin(const Cyw43TxConfig &c, const std::vector<uint32_t> &first) 
   ctl[15] = c.dry, ctl[16] = static_cast<uint32_t>(c.hot);
   ctl[25] = 1u << 31 | (kCarrierI & 255) << 8 | (kCarrierQ & 255);
   ctl[26] = 1u << 31 | (kIqA & 1023) | (kIqB & 1023) << 16;
-  ctl[29] = static_cast<uint32_t>(first.size() / kWords);
-  for (uint32_t k = static_cast<uint32_t>(first.size() / kWords); k < kRing; k++)
-    put(kPkt + 4 * kWords * k, kNone, sizeof kNone);
-  put(kPkt, first.data(), 4 * first.size());
+  ctl[29] = static_cast<uint32_t>(first.size());
+  put(kHead, c.head.data(), sizeof c.head);
+  for (unsigned k = 0; k < kRing; k++)
+    k < first.size() ? put(place(k), first[k].data(), sizeof first[k]) : put(place(k), &kNone, sizeof kNone);
+  _slot = c.slot_us * 1e-6, _words = 1 + (c.head[1] + 3) / 4, _timed = false, _early = kEarly, _handed = _taken = 0;
   put(kCtl, ctl, sizeof ctl);
   if (c.go_on && !c.go_on())
     return false;
@@ -110,17 +112,54 @@ bool Cyw43Tx::begin(const Cyw43TxConfig &c, const std::vector<uint32_t> &first) 
 }
 
 Cyw43Tx::Status Cyw43Tx::status() {
-  uint32_t v[3];
-  ops({{kRead32, kCtl + 4 * 33, 1}, {kRead32, kMbox + 28, 1}, {kRead32, kCtl + 4 * 17, 1}}, v, 3);
+  uint32_t v[4], w;
+  ops({{kRead32, kCtl + 4 * 33, 1}, {kRead32, kMbox + 28, 1}, {kRead32, kCtl + 4 * 17, 1}, {kRead32, kCtl + 4 * 36, 1}}, v, 4);
+  const double a = now();
+  ops({{kRead32, kCtl + 4 * 35, 1}}, &w, 1);
+  const double b = now();
+  if (w && !v[1]) { // the slot's last 8 bits, and the cycles / 16 until its packet
+    const unsigned k = v[0] + static_cast<unsigned>(static_cast<int8_t>((w >> 24) - v[0]));
+    const double left = static_cast<int32_t>(w << 8) / 256 * 16 / (kMhz * 1e6) - k * _slot;
+    if (_handed && due(_handed - 1) < a) { // (its time has come: it went out, or the one before it)
+      _early = v[3] != _taken ? std::max(kEarly, _early - 2e-6) : std::min({_early + 0.2e-3, 3e-3, 0.4 * _slot});
+      _taken = v[3], _handed = 0;
+    }
+    // It was read at some time from a to b, so slot 0 began within these; what is known already is moved no further than that asks for
+    _t0 = _timed ? std::clamp(_t0, a + left, b + left) : (a + b) / 2 + left, _timed = true;
+  }
   return {v[0], v[1] != 0, static_cast<int>(v[2])};
 }
 
-void Cyw43Tx::packet(unsigned k, const uint32_t *words) {
-  // The count covers the numbers left out as well, and their places still hold the packets of 64 slots ago
+void Cyw43Tx::packet(unsigned k, const Cyw43TxPacket &p) {
+  // The count covers the numbers left out as well, and their places still hold older packets.
+  std::vector<Op> o;
   for (unsigned i = k - std::min(k - std::min(k, _count), static_cast<unsigned>(kRing - 1)); i < k; i++)
-    put(kPkt + 4 * kWords * (i % kRing), kNone, sizeof kNone);
-  put(kPkt + 4 * kWords * (k % kRing), words, 4 * kWords);
-  ops({{kWrite32, kCtl + 4 * 29, _count = k + 1}});
+    o.push_back({kWrite32, place(i), kNone});
+  block(o, place(k), p.data(), 4 * _words);
+  if (k >= _count)
+    o.push_back({kWrite32, kCtl + 4 * 29, _count = k + 1});
+  ops(o);
+}
+
+void Cyw43Tx::change(const Cyw43TxHead &head, int slot_us) {
+  // (the chip reads both only for a packet and at a slot's end: with none there they can be written)
+  for (const double t = now(); status().slot < _count; sleep_ms(1))
+    if (now() - t > 1)
+      throw std::runtime_error("the program on the chip does not go on");
+  std::vector<Op> o;
+  block(o, kHead, head.data(), sizeof head);
+  o.push_back({kWrite32, kCtl + 4 * 3, static_cast<uint32_t>(std::lround(slot_us * kMhz))});
+  ops(o);
+  _slot = slot_us * 1e-6, _words = 1 + (head[1] + 3) / 4, _timed = false, _handed = 0;
+  for (const double t = now(); !_timed && now() - t < 0.1;)
+    status();
+}
+
+void Cyw43Tx::newest(unsigned k, const Cyw43TxPacket &p) {
+  std::vector<Op> o;
+  block(o, place(k) + kNewest, p.data(), 4 * _words);
+  o.push_back({kWrite32, kCtl + 4 * 5, _handed = k + 1});
+  ops(o);
 }
 
 Cyw43Tx::Report Cyw43Tx::stop() {
@@ -138,6 +177,7 @@ Cyw43Tx::Report Cyw43Tx::stop() {
   ops(o, v, 40);
   Report r;
   r.status = v[7], r.sent = v[8], r.faults = v[9] + v[11] + v[21], r.untuned = v[28], r.late = v[30], r.empty = v[32], r.slots = v[33];
+  r.newest = v[36], r.tune_us = v[37] / kMhz, r.make_us = v[38] / kMhz, r.off_us = v[39] / kMhz, r.on_us = v[27] / kMhz;
   r.spare_ms = v[34] / kMhz / 1000, r.temp_most = static_cast<int>(v[18]), r.temp_before = static_cast<int>(v[19]);
   r.why = r.status == 4 ? Report::Told : r.status == 0x400 ? Report::NoHost : r.status != 0x500 ? Report::Other : v[17] == 999 ? Report::NoSensor : Report::Hot;
   return r;

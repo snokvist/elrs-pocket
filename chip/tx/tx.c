@@ -1,28 +1,37 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* The transmitter on the chip's CPU: packets on their slots, each put together by the PSM (seq.psm). It tunes, switches the amplifier on
- * just before a packet and off after it, and hops. The host (cyw43_tx.cpp) keeps a ring of 64 packets filled; a slot without one stays empty,
- * and after a second of that it ends. The way onto the air follows cyw43-fun's cyw_radio.c (MIT, (c) 2026 Vladimir Smitka).
+ * just before a packet and off after it, and hops. As in a radio's module, what goes out is what is newest when its time has come: the host
+ * (cyw43_tx.cpp) keeps a few packets in store, so that there always is one, and hands over each a second time with the newest sticks at
+ * the last moment (b[5]). A slot without a packet stays empty, and after a second of that it ends. The way onto the air follows cyw43-fun's
+ * cyw_radio.c (MIT, (c) 2026 Vladimir Smitka).
  *
  * What keeps it from staying on the air: the chip's watchdog resets it half a second after the last slot was begun; nothing is sent when
  * the oscillator has not locked, outside the band, late, or with the chip too hot; and the PSM is stopped before the transmitter is, so it cannot start it again. */
 #include "../firmware/d11.h"
-/* 0 packets (0: until 31), 1 PSM bytes, 2 digital gain, 3 cycles a slot, 4 the start's delay, 6 the amplifier
- * (PHY 0x4b5 | 0x4fb << 16), 7 status, 8 sent, 9 bus fault, 10 oscillator, 11 PSM words wrong, 15 dry: the transmitter stays off, 16 the most degrees C, 17 18 19 its temperature: now, the highest,
- * before the first packet, 21 library words
- * wrong, 25 26 fixes(), 27 cycles play_on() took, 28 left out or not in tune, 29 packets the host has put in, 30 late, 31 stop, 32 empty, 33 slots, 34 least cycles to spare */
+/* 1 PSM bytes, 2 digital gain, 3 cycles a slot, 4 the start's delay, 5 1 + the number of the packet whose newest version lies in the
+ * second half of the places, 6 the amplifier (PHY 0x4b5 | 0x4fb << 16), 7 status, 8 sent, 9 bus fault, 10 oscillator, 11 PSM words wrong, 15 dry: the transmitter
+ * stays off, 16 the most degrees C, 17 18 19 its temperature: now, the highest, before the first packet, 21 library words wrong, 25 26 fixes(),
+ * 27 cycles play_on() took, 28 left out or not in tune, 29 packets the host has put in, 30 late, 31 stop, 32 empty, 33 slots, 34 least cycles to
+ * spare, 35 the time: see tell(), 36 sent in their newest version, 37 38 39 most cycles a retune, a packet's making and play_off() took */
 #define CTL ((volatile u32 *)0x25000)
 #define FREQ ((const u16 *)0x37000)	/* 48 u16 a frequency, as a first tune */
 #define PSM ((const u32 *)0x22000)
 #define LIB ((const u32 *)0x28000)	/* 8192 words */
 #define PICK ((const u32 *)0x30000)	/* 1248 words of 32 bits */
-#define PKT ((const u32 *)0x32000)	/* 64 words each: 0 frequency, 1 symbols, 2 PSM step | 65536 / step - 1 << 16, 3 delay (0: b[4]); from 4 on the symbols */
+#define PKT ((const u32 *)0x23000)	/* (in the 32 KiB that CTL is in too: the host's way to others is longer.) 64 places of 16 words: 0 frequency (NONE: leave it out), from 1 on the symbols' values, 4 a word. Number k is
+					 * in place k & 31, its newest version in 32 more */
+#define NONE 0xffffffff
+/* What all packets have in common: 0 symbols before the ones above, 1 how many of those, 2 PSM step | 65536 / step - 1 << 16, 3 their SF, 4 1: the
+ * chirps run downwards, 5 where the last one before them ends, in chips; from 8 on the first symbols, as the PSM wants them */
+#define HEAD ((const u32 *)0x32000)
 #define ROM(f, ...) ((u32 (*)(u32, ...))((f) | 1))(__VA_ARGS__)
 #define MEM_ADDR R32(0x160)
 #define MEM_DATA R32(0x164)
 #define REPORT R16(0x4c4)
 #define ASK R16(0x4c6)
-#define SETUP 120000	/* cycles a slot's preparation takes at most, with a retune */
-#define LEAD 8000	/* cycles, 49 us */
+#define LEAD 8000	/* cycles, 49 us: the amplifier goes on so long before a packet */
+#define MAKE 4000	/* 25 us: a packet's making takes at most (it was 7) */
+#define TUNE 20000	/* 0.12 ms: and a retune (44 us) */
 #define WDOG (*(volatile u32 *)0x18000634)
 #define phy_struct ((u32 *)0x36000)
 #define PH ((u32)phy_struct)
@@ -82,9 +91,25 @@ static void play_off(void)	/* also when it is off: the ROM's list puts receiving
 	phy_w(0x547, 2); R16(0x492) &= ~0x832; ROM(0x874478, PH, 0, 0); phy_m(0x63f, 2, 2); spin(330);
 	ROM(0x86bfa8, PH, 0x89dc12, 0xb); phy_m(0x440, 1, 1); phy_m(0x49c, 1, 0); (void)phy_r(0x49c);
 }
+#define BEFORE(c) ((int)(t0 - (c) - CYC))	/* cycles until so many before the slot's packet */
+static void most(u32 i, u32 v) { if (v > CTL[i]) CTL[i] = v; }
+/* For the host, which has no other look at this clock: the slot it is in (its last 8 bits), and the cycles / 16 until its packet begins (24 bits, signed).
+ * 0 while the program has something else to do: an old one would lead astray */
+static void tell(u32 k, u32 t0) { CTL[35] = k << 24 | (((int)(t0 - CYC) >> 4) & 0xffffff); }
+/* The symbols from their values, after the head's: value << (16 - SF), 1 if downwards, and the frequency's jump at the border before each, in
+ * chips << 18: the PSM corrects the phase by it */
+static void payload(const u32 *p)
+{
+	u32 i, sf = HEAD[3], down = HEAD[4], s = 1u << sf, last = HEAD[5];
+	for (i = 0; i < HEAD[1]; i++) {
+		u32 v = (p[1 + i / 4] >> (8 * (i & 3))) & 0xff, end = v ? v : s;
+		MEM_DATA = v << (16 - sf) | down << 16 | ((down ? s - v : v) - last) << 18;
+		last = down ? s - end : end;
+	}
+}
 __attribute__((section(".text.entry"))) int entry(void)
 {
-	u32 i, k, guard, t0, bad = 0, locked, tuned = PKT[0], none = 0; static const u32 silence; volatile u32 *b = CTL; u32 digital = b[2];
+	u32 i, k, guard, t0, warm, bad = 0, locked, tuned = PKT[0], none = 0; static const u32 silence; volatile u32 *b = CTL; u32 digital = b[2];
 	*(volatile u32 *)0xE000EDFC |= 1 << 24; *(volatile u32 *)0xE0001000 |= 1;
 	if (R32(0x120) & 1) { R32(0x120) &= ~1u; for (i = 0; i < 200 && !(R32(0x128) & 1); i++) udelay(50); if (i == 200) { b[7] = 0x300; return 0xbad; } }	/* the MAC does not stop */
 	guard = guard_on(); WDOG = WATCH;
@@ -104,44 +129,47 @@ __attribute__((section(".text.entry"))) int entry(void)
 	table(0, 0x63, &digital, 1, 16); table(0, 0x73, &digital, 1, 16); table(0x15, 0, &silence, 1, 32);
 	fixes(b[25], b[26]); b[12] = faulted(); b[7] = 3;
 	b[17] = b[18] = b[19] = temperature();
-	t0 = CYC + 400000;
-	/* b[0]: how many; 0: until b[31]. The packets lie in a ring of 64; b[29]: how many the host has put in so far */
+	t0 = CYC + 400000; warm = CYC;
 	b[34] = 0xffffffff;
-	for (k = 0; (b[0] ? k < b[0] : !b[31]) && !bad; k++) {
-		const u32 *p = PKT + 64 * (k & 63);
+	for (k = 0; !b[31] && !bad; k++, t0 += b[3], b[33] = k) {
+		const u32 *p = PKT + 16 * (k & 31);
 		DEADMAN = 0xffffffff;
-		if ((int)(t0 - LEAD - CYC) < (int)SETUP) {	/* too late for this slot: leave it out, the next is on time */
-			b[30]++; b[33] = k + 1; t0 += b[3]; continue;
-		}
+		if (BEFORE(LEAD + MAKE) < 0) { b[30]++; continue; }	/* too late for this slot: leave it out, the next is on time */
+		while ((int)(b[29] - k) <= 0 && BEFORE(LEAD + MAKE + TUNE) > 0 && !b[31]) tell(k, t0);
+		WDOG = WATCH; b[35] = 0;
+		if (b[31]) break;
 		if ((int)(b[29] - k) <= 0) {			/* nothing there to send */
-			b[32]++; b[33] = k + 1; WDOG = WATCH; t0 += b[3];
+			b[32]++;
 			if (++none * (b[3] >> 10) > 160000) { b[7] = 0x400; break; }	/* a second without the host: the end */
-		        while ((int)(CYC - t0) < -(int)(2 * SETUP) && !b[31]); continue;
+			continue;
 		}
-		WDOG = WATCH;
 		none = 0;
-		if (k % 25 == 24) { b[17] = temperature(); if ((int)b[17] > (int)b[18]) b[18] = b[17]; }	/* every half second */
+		if (CYC - warm > 81600000 && p[0] == tuned) { warm = CYC; b[17] = temperature(); if ((int)b[17] > (int)b[18]) b[18] = b[17]; }	/* every half second */
 		if ((int)b[17] >= (int)b[16]) { b[7] = 0x500; break; }
-		if (p[0] != tuned || !locked) locked = tune(FREQ + 48 * p[0]), tuned = p[0];
-		if (!locked || !BAND(FREQ + 48 * p[0]) || p[1] > 60 || (!p[3] && !b[4])) { b[28]++; b[33] = k + 1; t0 += b[3]; while ((int)(CYC - t0) < -(int)(2 * SETUP)); continue; }	/* never out of tune */
+		if (p[0] == NONE) { b[28]++; continue; }
+		if (p[0] != tuned || !locked) { i = CYC; locked = tune(FREQ + 48 * p[0]); tuned = p[0]; most(37, CYC - i); }
+		if (!locked || !BAND(FREQ + 48 * p[0]) || !b[4]) { b[28]++; continue; }	/* never out of tune */
 		R32(0x120) = 0x04000500; spin(1000);
-		MEM_ADDR = 1 << 24 | 1 << 16; (void)MEM_ADDR; MEM_DATA = p[1] << 16; MEM_DATA = 0; MEM_DATA = (p[2] & 0xffff) | (b[15] ? 0 : 0x4547u << 16); MEM_DATA = 0; MEM_DATA = p[2] & 0xffff0000;
-		MEM_ADDR = 1 << 24 | 1 << 16 | 8; (void)MEM_ADDR; for (i = 0; i < p[1]; i++) MEM_DATA = p[4 + i];
+		MEM_ADDR = 1 << 24 | 1 << 16 | 8; (void)MEM_ADDR; for (i = 0; i < HEAD[0]; i++) MEM_DATA = HEAD[8 + i];
+		while (BEFORE(LEAD + MAKE) > 0) tell(k, t0);
+		i = CYC; b[35] = 0;
+		if (b[5] == k + 1 && p[16 * 32] == p[0]) { p += 16 * 32; b[36]++; }
+		payload(p);
+		MEM_ADDR = 1 << 24 | 1 << 16; (void)MEM_ADDR; MEM_DATA = (HEAD[0] + HEAD[1]) << 16; MEM_DATA = 0; MEM_DATA = (HEAD[2] & 0xffff) | (b[15] ? 0 : 0x4547u << 16); MEM_DATA = 0; MEM_DATA = HEAD[2] & 0xffff0000;
 		ASK = 0; REPORT = 0; R32(0x120) = 0x04000506; R32(0x120) = 0x04000502;
-		for (i = CYC; REPORT != 1 && CYC - i < 200000;);
+		{ u32 t = CYC; while (REPORT != 1 && CYC - t < 200000); }
 		if (REPORT != 1) { b[7] = 0x100 + REPORT; break; }
-		if (t0 - LEAD - CYC < b[34]) b[34] = t0 - LEAD - CYC;	/* the least time left before a packet */
-		while ((int)(CYC - (t0 - LEAD)) < 0);		/* the amplifier only now: before the packet it has just the carrier's rest to send */
+		most(38, CYC - i);
+		if (BEFORE(LEAD) < 0) { b[30]++; continue; }
+		if ((u32)BEFORE(LEAD) < b[34]) b[34] = BEFORE(LEAD);	/* the least time left before a packet */
+		while (BEFORE(LEAD) > 0);			/* the amplifier only now: before the packet it has just the carrier's rest to send */
 		b[27] = CYC; i = b[15] ? 0 : play_on(); b[27] = CYC - b[27]; MEM_ADDR = 1 << 24 | 1 << 16 | 3; (void)MEM_ADDR; MEM_DATA = i;
-		while ((int)(CYC - t0) < 0);
-		MEM_ADDR = 1 << 16 | 1; (void)MEM_ADDR; R16(0x164) = p[3] ? p[3] : b[4];
-		for (i = CYC; REPORT != 2 && CYC - i < 4000000;);
-		i = REPORT; R32(0x120) = 0x04000500;		/* first the PSM, or it could switch the player on again */
-		play_off(); b[8]++;
+		while (BEFORE(0) > 0);
+		MEM_ADDR = 1 << 16 | 1; (void)MEM_ADDR; R16(0x164) = b[4];
+		while (REPORT != 2 && BEFORE(0) > -4000000) tell(k, t0);
+		i = REPORT; R32(0x120) = 0x04000500; b[35] = 0;		/* first the PSM, or it could switch the player on again */
+		{ u32 t = CYC; play_off(); most(39, CYC - t); } b[8]++;
 		if (i != 2) { b[7] = 0x200 + i; break; }
-		if (!k) b[13] = CYC - t0;
-		MEM_ADDR = 1 << 16 | 1; (void)MEM_ADDR; b[14] = MEM_DATA;
-		t0 += b[3]; b[33] = k + 1;
 	}
 	R32(0x120) = 0x04000500; play_off(); WDOG = 0; b[9] = faulted(); if (b[7] == 3) b[7] = 4; guard_off(guard);
 	return 0x600d;

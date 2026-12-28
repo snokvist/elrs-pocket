@@ -9,6 +9,7 @@
 #include <asm/termbits.h> // (termios2: any baud rate. Not together with termios.h)
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -90,12 +91,15 @@ bool configured() { // has a computer taken it? The controller knows
 }
 } // namespace
 
-void Ports::keep_open() { // (with the lock) again every second, if it does not open
+void Ports::keep_open() { // again every second, if it does not open
   const double t = now_s();
-  if (!_path[Usb].empty() && t - _looked > 0.1) {
+  // Open only while a computer is there: what is written before would wait for it, and old sticks are worse than none.
+  // (It is looked for without the lock: the packets do not wait for that)
+  const bool look = !_path[Usb].empty() && t - _looked > 0.1;
+  const bool host = look && (_path[Usb].rfind("/dev/ttyGS", 0) != 0 || configured());
+  std::lock_guard<std::mutex> l(_m);
+  if (look) {
     _looked = t;
-    // Open only while a computer is there: what is written before would wait for it, and old sticks are worse than none
-    const bool host = _path[Usb].rfind("/dev/ttyGS", 0) != 0 || configured();
     if (host != _host)
       _port[Usb].shut(), _at[Usb] = _tried[Usb] = -1e9;
     _host = host;
@@ -124,9 +128,34 @@ void Ports::send(const crsf::Frame &f, int but) {
       _port[w].send(f);
 }
 
-void Ports::poll() {
+void Ports::send_to(Which w, const crsf::Frame &f) {
   std::lock_guard<std::mutex> l(_m);
+  _port[w].send(f);
+}
+
+void Ports::wait(int ms) {
+  pollfd p[2];
+  {
+    std::lock_guard<std::mutex> l(_m);
+    for (int w : {Usb, Uart})
+      p[w] = {_port[w].fd(), POLLIN, 0}; // (-1: not looked at)
+  }
+  if (::poll(p, 2, ms) > 0 && !((p[0].revents | p[1].revents) & POLLIN))
+    ::usleep(2000); // (one of them is gone: that is seen by reading)
+}
+
+double Ports::came(Which w) {
+  std::lock_guard<std::mutex> l(_m);
+  return _at[w];
+}
+
+void Ports::poll() {
   keep_open();
+  read();
+}
+
+void Ports::read() {
+  std::lock_guard<std::mutex> l(_m);
   for (int w : {Usb, Uart})
     if (_port[w].read(_in[w]))
       _at[w] = now_s();
