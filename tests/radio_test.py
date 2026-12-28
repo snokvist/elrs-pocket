@@ -192,7 +192,7 @@ def held_up_at_change(ms):
 
 
 def quick_arm(rate, ms, silence):
-    # AUX1 high right after it began, or right after the sticks came back: the first packet on the air says disarmed all the same
+    # AUX1 high right after it began, or right after the sticks came back: the first tenth of a second on the air says disarmed all the same
     r = Radio(f"armed {ms} ms after {'a silence' if silence else 'it began'}, {rate} Hz")
     r.say(f"rate {rate}", "mode tx")
     if silence:
@@ -205,9 +205,12 @@ def quick_arm(rate, ms, silence):
         os.write(r.usb, SAFE)
     time.sleep(ms * 1e-3)
     r.feed(ARMED, 0.6)
-    a = [x for _, x in r.air(t)]
+    air = r.air(t)
+    a = [x for _, x in air]
     # (or none at all: it has seen no low AUX1 then, and waits for one)
     r.check(not a or (a[0] == 0 and a[-1] == 1), f"AUX1 on the air: {a[:12]} .. {a[-3:]}")
+    armed = [at for at, x in air if x]
+    r.check(not armed or (armed[0] - air[0][0] > 0.075 and a.index(1) >= 4), f"armed {1e3 * (armed[0] - air[0][0]) if armed else 0:.0f} ms and {a.index(1) if armed else 0} packets after the first")
     r.end()
 
 

@@ -169,6 +169,11 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
     un.forget();
     b[0] = 0xC0, four(1, sixteen ? 8 : 0), four(6, sixteen ? 12 : 9);
     CHECK(!un.full(b, sixteen, out)); // (the other half is not known yet)
+    if (sixteen) { // (nor when the first half comes first)
+      un.forget(), b[0] = 0x80;
+      CHECK(!un.full(b, true, out));
+      un.forget(), b[0] = 0xC0, un.full(b, true, out);
+    }
     b[0] = 0x80, four(1, 0), four(6, sixteen ? 4 : 5);
     CHECK(un.full(b, sixteen, out));
     for (int i = 0; i < (sixteen ? 16 : 13); i++)
