@@ -178,6 +178,19 @@ def held_up(rate, ms, bye, **at):
     r.end()
 
 
+def held_up_at_change(ms):
+    # before the change from the last rate it announced on: up to a second the run goes on, after that the chip has ended it, and it begins again at once
+    r = Radio(f"held up {ms} ms at the change of rate", HELD_UP=str(ms), HELD_AT="rate")
+    r.say("mode tx")
+    r.feed(SAFE, 3.6 + ms * 1e-3)
+    begun, held = len(r.lines("begin")), r.lines("held")
+    r.check(len(held) == 1 and begun == (1 if ms < 900 else 2) and not r.lines("error"), f"begun {begun} times, {r.lines('error')}")
+    if held:
+        t = held[0][0] + ms * 1e-3
+        r.check(any(x < t + 2 for x, _ in r.air(t)), "nothing on the air for 2 s after it")
+    r.end()
+
+
 def quick_arm(rate, ms, silence):
     # AUX1 high right after it began, or right after the sticks came back: the first packet on the air says disarmed all the same
     r = Radio(f"armed {ms} ms after {'a silence' if silence else 'it began'}, {rate} Hz")
@@ -371,6 +384,7 @@ def new_phrase():
 
 
 tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, newest, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate, too_long, input_ends, stop_in_wait, timing]
+tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
 tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True))]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True))]
 tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True))]

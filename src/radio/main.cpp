@@ -343,12 +343,12 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
     unsigned calm = 0;
     std::vector<wsdr::Cyw43TxPacket> store;
     // Each time round is one packet: at the last moment before it goes out, the newest sticks there are
-    for (unsigned k = st.slot + 1; all; k++) {
+    for (unsigned k = st.slot + 1; all && !st.ended; k++) { // (ended: there is no next packet, and no time for it to wait for)
       for (const double t = now_s(); tx.last_moment(k) < t;) // (held up, or just begun: these have gone out as they were in store)
         k++;
       sleep_until(tx.last_moment(k));
       const double tick = now_s();
-      if (st.ended || (last && k >= last))
+      if (last && k >= last)
         break;
       if (!last && !on(Doing::Tx, turn))
         last = std::max(queued, k) + kGoodbye;

@@ -171,7 +171,7 @@ void Cyw43Tx::packets(unsigned k, const std::vector<Cyw43TxPacket> &p) {
 
 void Cyw43Tx::change(const Cyw43TxHead &head, int slot_us) {
   // (the chip reads both only for a packet and at a slot's end: with none there they can be written)
-  for (Status st = status(); st.slot < _count; sleep_ms(1), st = status()) // (never too long: status() throws)
+  for (Status st = status(); st.ended || st.slot < _count; sleep_ms(1), st = status()) // (never too long: status() throws)
     if (st.ended)
       return;
   std::vector<Op> o;
@@ -179,9 +179,12 @@ void Cyw43Tx::change(const Cyw43TxHead &head, int slot_us) {
   o.push_back({kWrite32, kCtl + 4 * 3, static_cast<uint32_t>(std::lround(slot_us * kMhz))});
   ops(o);
   _slot = slot_us * 1e-6, _words = 1 + (head[1] + 3) / 4, _timed = false, _past += static_cast<int>(_handed.size()), _handed.clear();
-  for (const double t = now(); !_timed && now() - t < 0.1;)
+  for (int i = 0; !_timed; i++) { // (by tries, not by time: this program can be held up here too, and what it knows of the time is the old rate's)
     if (status().ended)
       return;
+    if (i > 2000)
+      throw std::runtime_error("the program on the chip does not say what time it is");
+  }
 }
 
 void Cyw43Tx::newest(unsigned k, const Cyw43TxPacket &p, bool alone) {

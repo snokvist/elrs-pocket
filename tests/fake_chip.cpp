@@ -3,7 +3,8 @@
 // as they are. It goes through its slots as chip/tx/tx.c does, and says on stderr what would go on the air: "air SLOT AUX1 THROTTLE",
 // "sync SLOT", "stale SLOT" (not the packet of this slot), "begin", "end". START: seconds a start takes. DAMAGED: the tones do not arrive in it as they were written.
 // HOT: it is too hot. FROZEN: at that slot its program stands still. HELD_UP: so many ms the host does not get on ("held"), once: right after the first disarmed
-// packet that follows an armed one is on the air, or with HELD_AT=newest in the middle of handing it over, when only that one is there.
+// packet that follows an armed one is on the air, or with HELD_AT=newest in the middle of handing it over, when only that one is there. HELD_AT=rate: before the
+// change to 50 Hz.
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -153,6 +154,7 @@ void Cyw43Chip::reset() {
 void Cyw43Chip::ops(const std::vector<Op> &o, uint32_t *r, size_t) {
   if (g_hold.exchange(false))
     hold();
+  const std::string at = std::getenv("HELD_AT") ? std::getenv("HELD_AT") : "";
   for (size_t i = 0; i < o.size(); i++) {
     const Op &x = o[i];
     std::unique_lock<std::mutex> l(g_m); // (one after another: the chip can see what is between two of them)
@@ -163,8 +165,10 @@ void Cyw43Chip::ops(const std::vector<Op> &o, uint32_t *r, size_t) {
         std::memcpy(&g_mem[x.addr + 4 * k], reinterpret_cast<const char *>(&o[i + 1]) + 4 * k, 4);
       i += (x.val + sizeof(Op) - 1) / sizeof(Op);
     } else {
+      if (x.addr == kCtl + 4 * 3 && x.val > 3000000 && at == "rate")
+        l.unlock(), hold(), l.lock();
       g_mem[x.addr] = x.val;
-      if (x.addr == kCtl + 4 * 5 && std::getenv("HELD_AT")) {
+      if (x.addr == kCtl + 4 * 5 && at == "newest") {
         l.unlock();
         static int armed = 0;
         const int a = aux1(kPkt + 64 * ((x.val - 1) & 31) + 64 * 32);
