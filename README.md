@@ -49,7 +49,7 @@ It hands on what it gets as soon as it can, as an ExpressLRS module and receiver
 
 | | 50 Hz | 100 Hz | 150 Hz | 250 Hz | 333 Hz | 500 Hz |
 |---|---|---|---|---|---|---|
-| a source that follows the timing frames | 13.4 ms | 10.2 | 8.4 | 5.8 | 4.8 | 4.0 |
+| a source that follows the timing frames | 13.4 ms | 10.0 | 8.4 | 5.8 | 4.5 | 4.0 |
 | one that does not (200 frames a second) | 23 | | | | | |
 | of that, on the air | 10.8 | 7.6 | 5.9 | 3.3 | 2.4 | 1.5 |
 
@@ -79,8 +79,10 @@ CRSF, 8N1, both directions, the same on both.
 - **USB works only with the switch on the board's left side at "slave" (left/up).** The board's USB-A, left USB-C and Ethernet are off then: that is how
   the board is wired. At "host" everything else works, the UART too, and the page says "no computer".
 - **Going out:** a channel frame for each packet (at 500 a second 115200 baud is too slow). While receiving also link statistics, five a second, with quality 0 when there is no
-  link; channel 15 is the quality and 16 the level, as ExpressLRS's receivers have it. **Without a link no channel frames come out**: that is what a flight
-  controller's failsafe waits for. A receiver's first frame waits until each switch has been heard once.
+  link; channel 15 is the quality and 16 the level, as ExpressLRS's receivers have it (not when the radio sends 16 channels). **Without a link no channel frames come out**: that is what a flight
+  controller's failsafe waits for. The first frame waits until each switch has been heard once.
+- **8, 12 or 16 channels** (100 and 333 Hz): only the radio's sync packets say which. When it is set to another number while it sends, what does not fit is not
+  handed on before the next of them, at once or some seconds later. Only a change from 12 to 16 does not show before: do that with the motors off.
 - **USB with nobody reading:** nothing is kept while no computer is connected. When one is, but no program reads the port, some 20 frames wait in the USB
   controller: a program that opens the port later should throw away what comes in the first 0.1 s.
 - **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least three a second. It begins to send when AUX1 is low, and says "disarmed" for the first 0.1 s in any case. When none comes for half a
@@ -96,6 +98,7 @@ CRSF, 8N1, both directions, the same on both.
 | | |
 |---|---|
 | Channels into packets, and out of them, against ExpressLRS 3.6.4's own code, two phrases, "hybrid" and "wide" switches | 99630 of 99630 the same |
+| The same at 100 and 333 Hz, 40 phrases: sent; and received with 8, 12 and 16 channels | 158880 and 360000, all the same |
 | TRANSMIT from the app, keys pressed by a program, to a real ExpressLRS receiver | each key as it should be; longest gap 41 ms |
 | RECEIVE from a radio in the same room, half a minute each | 50 Hz: 1106 of 1107 packets; 100: 1689 of 1689; 250: 5341 of 5349; 333: 6742 of 6744; 500: 10687 of 10691 |
 | The radio changed from 500 to 100 Hz meanwhile | the channels are back after 3.3 s |
@@ -104,7 +107,8 @@ CRSF, 8N1, both directions, the same on both.
 | USB serial port with a virtual computer on the board itself (usbip), transmitter off | channels arrive there, sticks from there are used; pulled out and plugged in again: goes on |
 | The same port with the switch at "host" | comes and goes, Ethernet stays |
 | Receive and transmit in turns, also in the middle of a start, transmitter off | each as told, no error |
-| `ctest` | the decoder on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
+| TRANSMIT at 100 and 333 Hz to a real ExpressLRS receiver | 64 of 75 jumps of a stick; the 11 others: 10 came before it had the link (once it took 5.3 s), 1 not cleared up. Armed four times at each, disarmed each time |
+| `ctest` | the decoder on made signals, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
 **Not tried yet:** RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
 nothing at the other end, not cleared up yet); timing frames with a real EdgeTX radio; a phrase whose chirps are mirrored (every second one) with a real receiver; range, long runs.

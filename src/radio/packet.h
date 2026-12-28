@@ -19,13 +19,16 @@ public:
   // nonce: the link's packet counter; ratio: 1 packet in so many is telemetry (0: none); seed: the link's.
   // True: every channel is known, and out holds them. Until each switch has been heard once it says false: a switch must not be guessed.
   bool packet(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, crsf::Channels &out);
-  // The same for one of 13 bytes. sixteen: the link sends 16 channels in turns (Follower::Status::switches), not 8 or 12
+  // The same for one of 13 bytes. sixteen: the link sends 16 channels in turns (Follower::Status::switches), not 8 or 12. Only a sync packet
+  // says which it is, and a radio can be set to another while it sends: what does not look like the last one's is not handed on before the next one.
   bool full(const uint8_t *b, bool sixteen, crsf::Channels &out);
-  void forget() { _known = 0, _ch = crsf::at_rest(); } // the link is lost. (The next one can be at a rate that does not send them all)
+  void sync(); // a sync packet has come: call it before full()'s next
+  void forget() { _known = _heard = 0, _ch = crsf::at_rest(), sync(); } // the link is lost. (The next one can be at a rate that does not send them all)
 
 private:
   crsf::Channels _ch = crsf::at_rest();
-  unsigned _known = 0;
+  unsigned _known = 0, _heard = 0, _row = 0;  // _heard, _row: full()'s packets; those of the first set in a row
+  bool _sixteen = false, _both = false, _doubt = false; // _both: the second set has come since the last sync packet
 };
 
 uint16_t link_seed(const studio::elrs::Uid &uid);

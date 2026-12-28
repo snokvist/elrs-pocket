@@ -228,14 +228,20 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
       if (!s.ok)
         continue;
       last = s;
+      if (s.type == kSync)
+        unpack.sync();
       crsf::Channels ch;
       const bool full = mode_for(st.rate_hz)->bytes == kFullBytes; // (its bytes are not all in s.bytes, nor is what kind it is)
       if (full ? packet_type(s.full) != kSticks || !unpack.full(s.full, st.switches, ch) : s.type != kSticks || !unpack.packet(s.bytes, s.nonce, st.tlm_ratio, seed, ch))
         continue;
-      // 15 and 16 as ExpressLRS's receivers have them: quality 0 to 100 %, level -117 to -50 dBm
-      ch[12] = ch[13] = crsf::kMid;
-      ch[14] = static_cast<uint16_t>(crsf::kLow + st.quality * (crsf::kHigh - crsf::kLow) / 100);
-      ch[15] = static_cast<uint16_t>(crsf::kLow + std::clamp((dbm() + 117) / 67, 0.0, 1.0) * (crsf::kHigh - crsf::kLow));
+      if (!full)
+        ch[12] = crsf::kMid;
+      if (!full || !st.switches) { // (else the radio sends all 16)
+        // 15 and 16 as ExpressLRS's receivers have them: quality 0 to 100 %, level -117 to -50 dBm
+        ch[13] = crsf::kMid;
+        ch[14] = static_cast<uint16_t>(crsf::kLow + st.quality * (crsf::kHigh - crsf::kLow) / 100);
+        ch[15] = static_cast<uint16_t>(crsf::kLow + std::clamp((dbm() + 117) / 67, 0.0, 1.0) * (crsf::kHigh - crsf::kLow));
+      }
       ports.send(crsf::channels_frame(ch));
       if (t - shown > 0.035)
         say_channels(ch), shown = t;

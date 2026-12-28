@@ -35,7 +35,7 @@ Frame channels_frame(const Channels &c) {
 Frame link_frame(const Link &l) {
   const uint8_t rssi = static_cast<uint8_t>(std::clamp(-l.dbm, 0, 255)), q = static_cast<uint8_t>(std::clamp(l.quality, 0, 100));
   // ExpressLRS's numbers for its rates
-  const int r = l.rate_hz, mode = r == 50 ? 2 : r == 100 ? 3 : r == 150 ? 5 : r == 250 ? 7 : r == 500 ? 9 : 0;
+  const int r = l.rate_hz, mode = r == 50 ? 2 : r == 100 ? 4 : r == 150 ? 5 : r == 250 ? 7 : r == 333 ? 8 : r == 500 ? 9 : 0; // (100 and 333: the "Full" ones)
   // up: rssi 1, rssi 2, quality, snr (not known: 0), antenna, mode, power (not known: 0); down: none, there is no way back
   return frame(0x14, {rssi, 0, q, 0, 0, static_cast<uint8_t>(mode), 0, 0, 0, 0});
 }

@@ -191,6 +191,40 @@ def held_up_at_change(ms):
     r.end()
 
 
+def hears(name, hear, secs, want):
+    # the receiver: what it hands on, frame by frame, of a radio whose AUX1 is low and AUX2 high; want: channels from the fifth on, and how many frames at least
+    r = Radio(name, HEAR=hear)
+    r.say("source keys", "mode rx")
+    out, buf, end = [], b"", time.monotonic() + secs
+    while time.monotonic() < end:
+        time.sleep(0.002)
+        for f in (r.usb, r.uart):
+            try:
+                b = os.read(f, 65536)
+                buf += b if f == r.usb else b""
+            except BlockingIOError:
+                pass
+        while len(buf) > 2 and len(buf) >= buf[1] + 2:
+            f, buf = buf[:buf[1] + 2], buf[buf[1] + 2:]
+            if f[2] == 0x16:
+                out.append(tuple(int.from_bytes(f[3:25], "little") >> 11 * i & 2047 for i in range(16)))
+    sticks = [600, 704, 184, 800]
+    r.check(all(abs(a - b) < 3 for c in out for a, b in zip(c, sticks)), f"wrong sticks: {[c[:5] for c in out if any(abs(a - b) > 2 for a, b in zip(c, sticks))][:4]}")
+    r.check(all(c[4] < 992 for c in out), f"armed, {sum(c[4] >= 992 for c in out)} times")
+    for (aux, least) in want:
+        n = sum(all(b is None or abs(a - b) < 9 for a, b in zip(c[4:], aux)) for c in out)
+        r.check(n >= least, f"{n} frames of {len(out)} with {aux}; others: {[c[4:] for c in out][:: max(1, len(out) // 5)]}")
+    odd = sum(not any(all(b is None or abs(a - b) < 9 for a, b in zip(c[4:], aux)) for aux, _ in want) for c in out)
+    r.check(odd <= len(want) - 1, f"{odd} frames as none of them")
+    r.end()
+
+
+L8 = [191, 1800, 904, 1000, 1104, 191, 191, 191, 992, 992, 1792, None]
+L12 = [191, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 992, 1792, None]
+L16 = [192, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 1600, 1704, 1752]
+HYBRID = [191, 1792, 191, 191, 191, 191, 191, 191, 992, 992, 1792, None]
+
+
 def quick_arm(rate, ms, silence):
     # AUX1 high right after it began, or right after the sticks came back: the first tenth of a second on the air says disarmed all the same
     r = Radio(f"armed {ms} ms after {'a silence' if silence else 'it began'}, {rate} Hz")
@@ -386,6 +420,10 @@ def new_phrase():
 
 
 tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate, too_long, input_ends, stop_in_wait, timing]
+tests += [lambda a=a: hears(*a) for a in (
+    ("hears 8 channels", "333 8 2.5", 4, [(L8, 700)]), ("hears 12", "333 12 2.5", 4, [(L12, 700)]), ("hears 16", "333 16 2.5", 4, [(L16, 700)]), ("hears 100 Hz", "100 16 5", 7, [(L16, 420)]),
+    ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
+    ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
 tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
 tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True), (333, 0, False), (100, 4, False), (333, 2, True))]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]

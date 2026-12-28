@@ -49,6 +49,9 @@ static void test_crsf() {
   s.assign(64, 0); // (what the noise announced must have come before it is thrown away)
   got += p.feed(s.data(), s.size(), d);
   CHECK(got == 1 && c == d);
+  const std::vector<std::pair<int, int>> rates = {{50, 2}, {100, 4}, {150, 5}, {250, 7}, {333, 8}, {500, 9}}; // ExpressLRS's numbers
+  for (const auto &[hz, number] : rates)
+    CHECK(crsf::link_frame({-87, 99, hz})[8] == number);
   const auto l = crsf::link_frame({-87, 99, 50});
   CHECK(l.size() == 14 && l[2] == 0x14 && l[3] == 87 && l[5] == 99 && l[8] == 2);
 }
@@ -146,6 +149,7 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
   crsf::Channels in, out;
   uint8_t b[kFullBytes], as8[kBytes];
   Packer::Packet p;
+  bool first = false;
   for (unsigned k = 0; k < 500; k++) {
     for (auto &v : in)
       v = static_cast<uint16_t>(rng() % 2048);
@@ -153,31 +157,87 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
     CHECK(from_full(b, as8) == link_seed(uid) && crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)) == (b[11] | b[12] << 8));
     if (packet_type(b) != kSticks)
       continue;
-    CHECK(un.full(b, false, out) && (out[4] == crsf::kHigh) == (in[4] > crsf::kMid));
+    if (!un.full(b, false, out)) { // (one more is waited for: it could be a link with 12)
+      CHECK(!first);
+      first = true;
+      continue;
+    }
+    CHECK(out[12] == crsf::kMid && (out[4] == crsf::kHigh) == (in[4] > crsf::kMid));
     for (const size_t i : {0, 1, 2, 3, 5, 6, 7, 8})
       CHECK(out[i] == (in[i] & ~1));
   }
-  // channel n has the value 100 + n in what follows
-  const auto four = [&](size_t at, int first) {
-    uint64_t w = 0;
-    for (int i = 0; i < 4; i++)
-      w |= static_cast<uint64_t>(100 + first + i) << (10 * i);
-    for (size_t j = 0; j < 5; j++)
-      b[at + j] = static_cast<uint8_t>(w >> (8 * j));
+  CHECK(first);
+  // As other transmitters send it: channel n has the value v[n]. AUX1 is low, AUX2 high: one taken for the other says armed
+  crsf::Channels v = {600, 700, 180, 800, 190, 1800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1750};
+  const auto sent = [&](int channels, bool second) {
+    const auto four = [&](size_t at, size_t first) {
+      uint64_t w = 0;
+      for (size_t i = 0; i < 4; i++)
+        w |= static_cast<uint64_t>(v[first + i] >> 1) << (10 * i);
+      for (size_t j = 0; j < 5; j++)
+        b[at + j] = static_cast<uint8_t>(w >> (8 * j));
+    };
+    b[0] = static_cast<uint8_t>((v[4] > crsf::kMid) << 7 | second << 6);
+    four(1, channels == 16 && second ? 8 : 0), four(6, channels == 16 ? (second ? 12 : 4) : second ? 9 : 5);
+    return b;
   };
-  for (const bool sixteen : {false, true}) {
-    un.forget();
-    b[0] = 0xC0, four(1, sixteen ? 8 : 0), four(6, sixteen ? 12 : 9);
-    CHECK(!un.full(b, sixteen, out)); // (the other half is not known yet)
-    if (sixteen) { // (nor when the first half comes first)
-      un.forget(), b[0] = 0x80;
-      CHECK(!un.full(b, true, out));
-      un.forget(), b[0] = 0xC0, un.full(b, true, out);
+  const auto right = [&](int channels) { // out is what a link with so many gives
+    bool ok = true;
+    for (size_t i = 0; i < 12; i++)
+      ok &= out[i] == (i == 4 && channels != 16 ? crsf::kLow : i > 8 && channels == 8 ? crsf::at_rest()[i] : v[i]);
+    return ok && out[12] == (channels == 8 ? crsf::kMid : v[12]) && (channels != 16 || std::equal(v.begin() + 13, v.end(), out.begin() + 13));
+  };
+  for (const int n : {12, 16})
+    for (const bool begin : {false, true}) {
+      un.forget();
+      CHECK(!un.full(sent(n, begin), n == 16, out)); // (the other half is not known yet)
+      CHECK(un.full(sent(n, !begin), n == 16, out) && right(n));
     }
-    b[0] = 0x80, four(1, 0), four(6, sixteen ? 4 : 5);
-    CHECK(un.full(b, sixteen, out));
-    for (int i = 0; i < (sixteen ? 16 : 13); i++)
-      CHECK(out[static_cast<size_t>(i)] == (!sixteen && i == 4 ? crsf::kHigh : 2 * (100 + i)));
+  // The radio is set to another number of channels, and the sync packets that say so do not come for a while
+  for (const int from : {8, 12, 16})
+    for (const int to : {8, 12, 16})
+      for (const bool begin : {false, true}) {
+        if (from == to)
+          continue;
+        un.forget();
+        bool second = false;
+        for (int i = 0; i < 40; i++, second = !second)
+          un.full(sent(from, second && from != 8), from == 16, out);
+        int odd = 0;
+        second = begin;
+        for (int i = 0; i < 40; i++, second = !second)
+          if (un.full(sent(to, second && to != 8), from == 16, out)) {
+            const bool sticks = out[0] == v[0] && out[1] == v[1] && out[2] == v[2] && out[3] == v[3];
+            CHECK(from == 12 && to == 16 ? true : sticks && out[4] < crsf::kMid);
+            odd += !sticks || out[5] != v[5];
+          }
+        // (from 12 to 16 nothing shows it: ExpressLRS's own receivers have to wait for the sync packet, too)
+        CHECK(from == 12 && to == 16 ? true : odd <= 1);
+        un.sync();
+        int got = 0;
+        for (int i = 0; i < 6; i++, second = !second)
+          if (un.full(sent(to, second && to != 8), to == 16, out))
+            got += right(to) || (i == 0 && from == 8 && right(8)) ? 1 : -100; // (from 8 to 12: the new ones one packet later)
+        CHECK(got >= 4);
+      }
+  // 16 channels, AUX2 low as well: the sets do not take turns any more
+  un.forget(), v[5] = 190;
+  for (int i = 0; i < 20; i++)
+    un.full(sent(16, i % 2), true, out);
+  int more = 0;
+  for (int i = 0; i < 60; i++)
+    more += un.full(sent(8, false), true, out);
+  CHECK(more <= 12);
+  // A weak link with 12 or 16 channels, of which half the packets are lost, goes on
+  for (const int n : {12, 16}) {
+    un.forget(), more = 0;
+    for (int i = 0; i < 4000; i++) {
+      if (i % 300 == 299)
+        un.sync();
+      if (rng() % 2)
+        more += un.full(sent(n, i % 2), n == 16, out);
+    }
+    CHECK(more > 1800);
   }
   un.forget(); // what this rate does not send is at rest then, not where another rate left it
   for (auto &v : in)
@@ -185,9 +245,10 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
   unsigned n = 1;
   for (pack.packet(n, in, b, p); packet_type(b) != kSticks; n++)
     pack.packet(n + 1, in, b, p);
+  un.full(b, false, out);
   CHECK(un.full(b, false, out));
   for (size_t i = 9; i < 16; i++)
-    CHECK(out[i] == crsf::at_rest()[i]);
+    CHECK(out[i] == (i == 12 ? crsf::kMid : crsf::at_rest()[i]));
 }
 
 static void test_wide() { // "wide" switches: which one it is, the packet counter says

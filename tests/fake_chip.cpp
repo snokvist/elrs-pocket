@@ -4,7 +4,8 @@
 // "sync SLOT", "stale SLOT" (not the packet of this slot), "begin", "end". START: seconds a start takes. DAMAGED: the tones do not arrive in it as they were written.
 // HOT: it is too hot. FROZEN: at that slot its program stands still. HELD_UP: so many ms the host does not get on ("held"), once: right after the first disarmed
 // packet that follows an armed one is on the air, or with HELD_AT=newest in the middle of handing it over, when only that one is there. HELD_AT=rate: before the
-// change to 50 Hz.
+// change to 50 Hz. HEAR="RATE CHANNELS SECONDS, .." (8, 12, 16; 0: "hybrid"): what it hears of a radio with the phrase "one"; one part after the other, at the same
+// rate as one link: the next sync packet of the hop order says that it is another number of channels.
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -13,11 +14,14 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 
 #include "cyw43.h"
 #include "elrs.h"
+#include "elrs_burst.h"
+#include "packet.h"
 
 namespace {
 std::mutex g_m;
@@ -64,7 +68,8 @@ void send(uint32_t k) {
   for (uint32_t i = 0; i < mem(kHead + 4); i++)
     sy.push_back(static_cast<int>(mem(p + 4 + i / 4 * 4) >> (8 * (i % 4)) & 255));
   uint8_t b[kFullBytes];
-  if (!bytes_from_symbols(sy.data(), m, b))
+  int fixed = 0; // (none may have to be corrected: that would hide symbols that are missing)
+  if (!bytes_from_symbols(sy.data(), m, b, &fixed) || fixed)
     return void(SAY("garbage %u\n", k));
   if (packet_type(b) == kSync && b[3] >> 4 != (rate == 50 ? 9 : rate == 100 ? 8 : rate == 150 ? 7 : rate == 250 ? 6 : rate == 333 ? 5 : 4))
     return void(SAY("sync %u to %d at %d\n", k, b[3] >> 4, rate));
@@ -73,7 +78,12 @@ void send(uint32_t k) {
   int s[4];
   sticks_of(b, s);
   const bool full = m.bytes == kFullBytes;
-  if (!full && (b[6] >> 3 & 7) != static_cast<int>(k % 7))
+  static std::map<int, Packer> packers; // (at the "Full" rates only its channel says which slot it is for)
+  Packer &pack = packers.try_emplace(rate, "one", rate).first->second;
+  uint8_t as[kFullBytes];
+  Packer::Packet want;
+  pack.packet(k, crsf::at_rest(), as, want);
+  if (mem(p) != want[0] || (!full && (b[6] >> 3 & 7) != static_cast<int>(k % 7)))
     SAY("stale %u\n", k);
   const int aux1 = b[full ? 0 : 6] >> 7;
   SAY("air %u %d %d\n", k, aux1, s[2]);
@@ -81,6 +91,74 @@ void send(uint32_t k) {
   if (armed && !aux1 && given("HELD_UP") && !std::getenv("HELD_AT"))
     g_hold = true;
   armed = aux1;
+}
+
+// 5 MS/s, I Q in 8 bits. On whatever channel the program listens: that it hops right shows elsewhere
+std::vector<int8_t> heard() {
+  using namespace studio::elrs;
+  std::istringstream parts(std::getenv("HEAR") ? std::getenv("HEAR") : "");
+  std::vector<int8_t> out;
+  const Uid uid = uid_of_phrase("one");
+  const auto seq = hop_sequence(uid);
+  int rate, channels, before = 0;
+  double secs;
+  char comma;
+  unsigned k = 0;
+  bool second = false;
+  std::map<std::string, std::vector<std::complex<float>>> made; // (most packets are the same)
+  for (; parts >> rate >> channels >> secs; parts >> comma) {
+    const Mode &m = *mode_for(rate);
+    const size_t slot = static_cast<size_t>(m.slot_us) * 5;
+    if (rate != before) // another link
+      k = static_cast<unsigned>(m.hop_every) * 78, before = rate, out.resize(out.size() + 1000000);
+    const bool mirrored = !(uid[5] & 1), full = m.bytes == kFullBytes;
+    for (const unsigned end = k + static_cast<unsigned>(secs * rate); k < end; k++) {
+      const unsigned index = k / static_cast<unsigned>(m.hop_every) % kHopLength;
+      uint8_t b[kFullBytes] = {0};
+      // Channel n has the value v[n], a multiple of 8. AUX1 is low, AUX2 high: one taken for the other says armed
+      const int v[16] = {600, 704, 184, 800, 192, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 1600, 1704, 1752};
+      const auto four = [&](size_t at, size_t first, int shift) {
+        uint64_t w = 0;
+        for (size_t i = 0; i < 4; i++)
+          w |= static_cast<uint64_t>(shift ? v[first + i] >> 1 : (v[first + i] - 172) * 1023 / 1639) << (10 * i);
+        for (size_t j = 0; j < 5; j++)
+          b[at + j] = static_cast<uint8_t>(w >> (8 * j));
+      };
+      if (seq[index] == kSyncChannel && k % static_cast<unsigned>(m.hop_every) == 1) {
+        const uint8_t s[7] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>((rate == 500 ? 4 : rate == 333 ? 5 : 8) << 4 | (channels == 16 || !channels)), uid[3], uid[4], uid[5]};
+        std::copy(s, s + 7, b);
+      } else if (full) {
+        const bool other = second && channels != 8;
+        second = !second, b[0] = other ? 0x40 : 0;
+        four(1, channels == 16 && other ? 8 : 0, 1), four(6, channels == 16 ? (other ? 12 : 4) : other ? 9 : 5, 1);
+      } else {
+        four(1, 0, 0), b[6] = static_cast<uint8_t>(k % 7 << 3 | (k % 7 ? 0 : 5)); // (AUX2 high, the others low)
+      }
+      if (full) {
+        const uint16_t c = crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3));
+        b[11] = static_cast<uint8_t>(c), b[12] = static_cast<uint8_t>(c >> 8);
+      } else {
+        set_crc(b, link_seed(uid));
+      }
+      auto &w = made[std::string(reinterpret_cast<char *>(b), kFullBytes) + std::to_string(rate)];
+      if (w.empty()) {
+        std::vector<int> sy;
+        symbols_from_bytes(b, m, sy), w = elrs_burst(m, sy, 5e6, mirrored ? -0.37e6 : 0.37e6, 0, 1, 0);
+      }
+      const size_t at = out.size();
+      out.resize(at + 2 * slot);
+      for (size_t i = 0; i < std::min(slot, w.size()); i++)
+        out[at + 2 * i] = static_cast<int8_t>(std::lround(40 * w[i].real())), out[at + 2 * i + 1] = static_cast<int8_t>(std::lround((mirrored ? -40 : 40) * w[i].imag()));
+    }
+  }
+  std::mt19937 rng(1); // (without any noise it does not know what a packet is)
+  std::normal_distribution<float> g(0, 2.5f);
+  std::vector<int8_t> noise(1 << 16);
+  for (int8_t &x : noise)
+    x = static_cast<int8_t>(std::lround(g(rng)));
+  for (size_t i = 0, from = 0; i < out.size(); i++, from = i % 4096 ? from : rng())
+    out[i] = static_cast<int8_t>(out[i] + noise[(from + i) & 0xffff]);
+  return out;
 }
 
 void cpu() {
@@ -197,7 +275,14 @@ void Cyw43Chip::put(uint32_t a, const void *d, size_t n) {
 
 Cyw43Rx::~Cyw43Rx() { stop(); }
 void Cyw43Rx::start(const Cyw43Config &) { reset(), SAY("listen\n"), _running = true; }
-size_t Cyw43Rx::read(int8_t *b, size_t n) { return nap(static_cast<double>(n) / 1e7), std::memset(b, 0, n), n; }
+size_t Cyw43Rx::read(int8_t *b, size_t n) { // as fast as it comes from the air
+  static const std::vector<int8_t> all = heard();
+  static size_t at = 0;
+  static double t = now_s();
+  t += static_cast<double>(n) / 1e7, nap(t - now_s()), std::memset(b, 0, n);
+  const size_t some = std::min(n, all.size() - at);
+  return std::copy_n(all.begin() + static_cast<long>(at), some, b), at += some, n;
+}
 void Cyw43Rx::stop() {
   if (_running)
     SAY("deaf\n"), g_used = true, set(kIoctlAt, 0xdeadbeef); // (whatever a run leaves there)
