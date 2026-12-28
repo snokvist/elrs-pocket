@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "crsf.h"
+
+#include <algorithm>
+
+namespace crsf {
+namespace {
+uint8_t crc8(const uint8_t *b, size_t n) { // polynomial 0xD5
+  uint8_t c = 0;
+  for (size_t i = 0; i < n; i++) {
+    c ^= b[i];
+    for (int k = 0; k < 8; k++)
+      c = static_cast<uint8_t>(c & 0x80 ? c << 1 ^ 0xD5 : c << 1);
+  }
+  return c;
+}
+Frame frame(uint8_t type, const std::vector<uint8_t> &load) {
+  Frame f{0xC8, static_cast<uint8_t>(load.size() + 2), type};
+  f.insert(f.end(), load.begin(), load.end());
+  f.push_back(crc8(&f[2], f.size() - 2));
+  return f;
+}
+constexpr size_t kLoad = 22; // 16 channels of 11 bits
+} // namespace
+
+Frame channels_frame(const Channels &c) {
+  std::vector<uint8_t> p(kLoad, 0);
+  for (size_t i = 0; i < 16 * 11; i++)
+    if (c[i / 11] >> (i % 11) & 1)
+      p[i / 8] = static_cast<uint8_t>(p[i / 8] | 1 << (i % 8));
+  return frame(0x16, p);
+}
+
+Frame link_frame(const Link &l) {
+  const uint8_t rssi = static_cast<uint8_t>(std::clamp(-l.dbm, 0, 255)), q = static_cast<uint8_t>(std::clamp(l.quality, 0, 100));
+  // ExpressLRS's numbers for its rates
+  const int r = l.rate_hz, mode = r == 50 ? 2 : r == 100 ? 3 : r == 150 ? 5 : r == 250 ? 7 : r == 500 ? 9 : 0;
+  // up: rssi 1, rssi 2, quality, snr (not known: 0), antenna, mode, power (not known: 0); down: none, there is no way back
+  return frame(0x14, {rssi, 0, q, 0, 0, static_cast<uint8_t>(mode), 0, 0, 0, 0});
+}
+
+bool Parser::feed(const uint8_t *b, size_t n, Channels &out) {
+  _b.insert(_b.end(), b, b + n);
+  bool any = false;
+  size_t i = 0;
+  while (_b.size() - i >= 4) {
+    const size_t len = _b[i + 1]; // type, load, crc
+    const bool head = _b[i] == 0xC8 || _b[i] == 0xEE || _b[i] == 0xEA || _b[i] == 0xEC;
+    if (!head || len < 2 || len > 62) {
+      i++;
+      continue;
+    }
+    if (_b.size() - i < len + 2)
+      break;
+    if (crc8(&_b[i + 2], len - 1) != _b[i + len + 1]) {
+      i++;
+      continue;
+    }
+    if (_b[i + 2] == 0x16 && len == kLoad + 2) {
+      out.fill(0);
+      for (size_t k = 0; k < 16 * 11; k++)
+        out[k / 11] = static_cast<uint16_t>(out[k / 11] | (_b[i + 3 + k / 8] >> (k % 8) & 1) << (k % 11));
+      any = true;
+    }
+    i += len + 2;
+  }
+  _b.erase(_b.begin(), _b.begin() + static_cast<long>(i));
+  return any;
+}
+
+} // namespace crsf

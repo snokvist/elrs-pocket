@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The two serial ports the channels go out of and come in by: the USB-C one, where the board is a serial device to a computer
+// (packaging/usb-serial.sh makes it), and the UART on the Grove port and the top connector. CRSF on both.
+#pragma once
+
+#include <mutex>
+#include <string>
+
+#include "crsf.h"
+
+class SerialPort {
+public:
+  ~SerialPort() { shut(); }
+  bool open(const std::string &path, int baud); // raw, 8N1; false: error() says why
+  void shut();
+  bool is_open() const { return _fd >= 0; }
+  int fd() const { return _fd; }
+  const std::string &error() const { return _error; }
+  // Never waits: a frame that does not fit is left out, and what nobody reads does not pile up. False: left out
+  bool send(const crsf::Frame &f);
+  bool read(crsf::Channels &c); // what has come; true: c is the newest channels in it
+
+private:
+  int _fd = -1;
+  std::string _error;
+  crsf::Parser _in;
+};
+
+class Ports {
+public:
+  enum Which { Usb = 0, Uart = 1 };
+  Ports(std::string usb, std::string uart) : _path{std::move(usb), std::move(uart)} {}
+  void uart(bool on, int baud);
+  void send(const crsf::Frame &f); // to both
+  void poll();                     // both inputs; call it every few ms
+  bool newest(Which w, double max_age, crsf::Channels &c); // false: nothing within max_age seconds
+  std::string status(); // "ports USB USB_IN UART UART_IN": none | off | idle (no computer) | ready | failed, and 1 if channels come in
+
+private:
+  std::mutex _m;
+  std::string _path[2];
+  SerialPort _port[2];
+  crsf::Channels _in[2] = {};
+  double _at[2] = {-1e9, -1e9}, _tried[2] = {-1e9, -1e9};
+  bool _uart_on = false;
+  int _baud = 420000;
+  void keep_open();
+};
+
+double now_s();

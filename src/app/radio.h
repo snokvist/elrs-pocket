@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The radio program (src/radio/main.cpp) as the app sees it: started once with sudo, told what to do, and what it says.
+#pragma once
+
+#include <string>
+#include <sys/types.h>
+
+namespace app {
+
+class RadioClient {
+public:
+  ~RadioClient() { stop(); }
+  void start(const std::string &command); // run with sudo -n
+  void stop();                            // the end of its input is its end; the Wi-Fi comes back some 5 s later, by itself
+  bool running() const { return _out >= 0; }
+  void tell(const std::string &line);     // never waits
+  void update();
+
+  std::string state, error; // error: of the last thing that failed, until something works again
+  int ch[12] = {992, 992, 172, 992, 191, 191, 191, 191, 191, 191, 191, 191};
+  bool sticks = false;      // ch is from this session
+  struct {
+    int rate = 0, quality = 0, tlm = 0, gain = 0, channel = 0;
+    unsigned long long read = 0, sent = 0;
+    double ppm = 0, dbm = 0, cfo = 0;
+  } link;
+  struct {
+    int seconds = 0, silent = 0, temp = 0;
+  } tx;
+  std::string usb = "none", uart = "off"; // ports.h
+  bool usb_in = false, uart_in = false;
+
+private:
+  pid_t _pid = -1;
+  int _in = -1, _out = -1;
+  std::string _line;
+  void take(const std::string &l);
+};
+
+} // namespace app

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=ELRS
+Comment=ExpressLRS receiver and transmitter, by the board's own Wi-Fi chip
+Exec=bin/elrs-pocket
+Terminal=false
+Icon=share/images/elrs-pocket.png
+Type=Application

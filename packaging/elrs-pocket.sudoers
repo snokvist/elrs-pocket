@@ -1,0 +1,2 @@
+# elrs-pocket: root for the radio's script, for the launcher's user (pi, in plugdev). This file only, without arguments.
+%plugdev ALL=(root) NOPASSWD: /usr/local/lib/elrs-pocket/elrs-radio.sh ""

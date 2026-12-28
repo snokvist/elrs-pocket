@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The app's two pages, receive and transmit, and what they share: the phrase, the serial ports, the radio program.
+//
+//   y 0-15     which page, and the state
+//   y 20-126   the two sticks (mode 2), and beside them the link, or what is being sent
+//   y 131      the serial ports
+//   y 144-169  keys
+#pragma once
+
+#include <string>
+
+#include "draw.h"
+#include "input.h"
+#include "radio.h"
+
+namespace app {
+
+struct Settings { // ~/.config/elrs-pocket/settings, for its owner's eyes only: the phrase is in it
+  std::string phrase, source = "keys";
+  int uart_baud = 420000, stages = 2;
+  bool uart = true;
+  void load();
+  std::string save() const; // what failed, or ""
+};
+
+// Sticks from keys that are up or down. W S throttle, A D yaw, I K pitch, J L roll, with Shift the whole way; Enter held for a second
+// with the throttle at 0: AUX1 on (armed); Space: off, and the throttle at 0; 2 3 4: AUX2 to AUX4.
+class KeySticks {
+public:
+  void reset() { *this = {}; }
+  void press(const Press &p); // not the repeats
+  void step(const Input &in, double dt);
+  std::string line() const; // "keys CH1 CH2 CH3 CH4 AUX", for the radio
+  bool armed() const { return _aux & 1; }
+
+private:
+  double _roll = 0, _pitch = 0, _yaw = 0, _throttle = 0, _enter = -1; // _enter: seconds Enter has been held; < 0: it is not
+  unsigned _aux = 0;
+};
+
+class App {
+public:
+  App(std::string radio, std::string shots) : _command(std::move(radio)), _shots(std::move(shots)) {}
+  void begin();
+  void key(const Press &p, Canvas &c);
+  void step(const Input &in, double dt); // some 100 times a second
+  void draw(Canvas &c);
+  bool ended() const { return _ended; }
+
+private:
+  enum class Page { Rx, Tx } _page = Page::Rx;
+  Settings _set;
+  RadioClient _radio;
+  KeySticks _keys;
+  Toast _toast;
+  std::string _command, _shots, _typed;
+  bool _typing = false, _ended = false;
+  double _t = 0, _esc = -10, _told = 0;
+
+  bool sending() const { return _page == Page::Tx && _radio.running() && _radio.state != "off" && _radio.error.empty(); }
+  void go(Page p);
+  void orders();         // all of them, to a radio program that has just been started
+  void changed();        // the settings
+  void typing(const Press &p);
+  void draw_sticks(Canvas &c);
+  void draw_ports(Canvas &c);
+};
+
+} // namespace app

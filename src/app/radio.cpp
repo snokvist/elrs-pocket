@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "radio.h"
+
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
+
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace app {
+
+void RadioClient::start(const std::string &command) {
+  stop();
+  state = "starting", error.clear(), _line.clear(), sticks = false, usb = "none", uart = "off", usb_in = uart_in = false;
+  int in[2], out[2];
+  if (::pipe2(in, O_CLOEXEC) != 0)
+    return void(error = std::strerror(errno));
+  if (::pipe2(out, O_CLOEXEC) != 0)
+    return error = std::strerror(errno), ::close(in[0]), void(::close(in[1]));
+  _pid = ::fork();
+  if (_pid == 0) {
+    ::dup2(in[0], 0), ::dup2(out[1], 1), ::dup2(out[1], 2);
+    std::signal(SIGPIPE, SIG_DFL);
+    if (::getuid() == 0)
+      ::execl(command.c_str(), command.c_str(), static_cast<char *>(nullptr));
+    else
+      ::execlp("sudo", "sudo", "-n", command.c_str(), static_cast<char *>(nullptr));
+    ::_exit(127);
+  }
+  ::close(in[0]), ::close(out[1]);
+  _in = in[1], _out = out[0];
+  ::fcntl(_out, F_SETFL, O_NONBLOCK), ::fcntl(_in, F_SETFL, O_NONBLOCK);
+}
+
+void RadioClient::stop() {
+  if (_in >= 0)
+    ::close(_in);
+  if (_out >= 0)
+    ::close(_out);
+  if (_pid > 0)
+    ::waitpid(_pid, nullptr, WNOHANG); // (what is left of it is init's when the app ends)
+  _in = _out = -1, _pid = -1, state = "off";
+}
+
+void RadioClient::tell(const std::string &line) {
+  const std::string l = line + "\n";
+  if (_in >= 0 && ::write(_in, l.data(), l.size()) < 0 && errno != EAGAIN)
+    error = std::strerror(errno);
+}
+
+void RadioClient::take(const std::string &l) {
+  const char *s = l.c_str();
+  if (l.rfind("state ", 0) == 0) {
+    const std::string was = state;
+    state = l.substr(6);
+    if (state != "off" && state != "starting")
+      error.clear();
+    if (state != was && (state == "off" || state == "searching" || state == "waiting"))
+      sticks = false;
+  } else if (l.rfind("error ", 0) == 0) {
+    error = l.substr(6);
+  } else if (l.rfind("wifi ", 0) == 0) { // (the script's last line: what went wrong before it stays)
+    error += (error.empty() ? "" : ". ") + std::string("The Wi-Fi did not come back: restart the board");
+  } else if (l.rfind("ch ", 0) == 0) {
+    sticks = std::sscanf(s, "ch %d %d %d %d %d %d %d %d %d %d %d %d", &ch[0], &ch[1], &ch[2], &ch[3], &ch[4], &ch[5], &ch[6], &ch[7], &ch[8], &ch[9], &ch[10], &ch[11]) == 12;
+  } else if (l.rfind("link ", 0) == 0) {
+    std::sscanf(s, "link %d %d %llu %llu %d %lf %d %lf %lf %d", &link.rate, &link.quality, &link.read, &link.sent, &link.tlm, &link.ppm, &link.gain, &link.dbm, &link.cfo, &link.channel);
+  } else if (l.rfind("tx ", 0) == 0) {
+    std::sscanf(s, "tx %d %d %d", &tx.seconds, &tx.silent, &tx.temp);
+  } else if (l.rfind("ports ", 0) == 0) {
+    char a[16] = "", b[16] = "";
+    int x = 0, y = 0;
+    if (std::sscanf(s, "ports %15s %d %15s %d", a, &x, b, &y) == 4)
+      usb = a, uart = b, usb_in = x, uart_in = y;
+  } else if (l.rfind("done ", 0) != 0 && !l.empty() && state == "starting") {
+    error = l; // (sudo's own words, or the script's)
+  }
+}
+
+void RadioClient::update() {
+  if (_out < 0)
+    return;
+  char b[2048];
+  ssize_t n;
+  while ((n = ::read(_out, b, sizeof b)) > 0)
+    _line.append(b, static_cast<size_t>(n));
+  for (size_t nl; (nl = _line.find('\n')) != std::string::npos; _line.erase(0, nl + 1))
+    take(_line.substr(0, nl));
+  if (n == 0) { // it has ended
+    stop();
+    if (error.empty())
+      error = "the radio program ended";
+  }
+}
+
+} // namespace app

@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "ports.h"
+
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+
+#include <asm/termbits.h> // (termios2: any baud rate. Not together with termios.h)
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+bool SerialPort::open(const std::string &path, int baud) {
+  shut();
+  _fd = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+  termios2 t{};
+  if (_fd < 0 || ::ioctl(_fd, TCGETS2, &t) != 0) {
+    _error = path + ": " + std::strerror(errno), shut();
+    return false;
+  }
+  t.c_iflag = IGNBRK, t.c_oflag = 0, t.c_lflag = 0; // raw: above all no echo
+  t.c_cflag = CS8 | CREAD | CLOCAL | BOTHER | BOTHER << IBSHIFT;
+  t.c_ispeed = t.c_ospeed = static_cast<speed_t>(baud);
+  t.c_cc[VMIN] = 0, t.c_cc[VTIME] = 0;
+  if (::ioctl(_fd, TCSETS2, &t) != 0) {
+    _error = path + ": " + std::strerror(errno), shut();
+    return false;
+  }
+  ::ioctl(_fd, TCFLSH, TCIOFLUSH);
+  _error.clear(), _in = {};
+  return true;
+}
+
+void SerialPort::shut() {
+  if (_fd >= 0)
+    ::close(_fd);
+  _fd = -1;
+}
+
+bool SerialPort::send(const crsf::Frame &f) {
+  if (_fd < 0)
+    return false;
+  int waiting = 0;
+  if (::ioctl(_fd, TIOCOUTQ, &waiting) == 0 && waiting > 60) // two frames: nobody takes them. Old sticks are worse than none
+    return false;
+  const ssize_t n = ::write(_fd, f.data(), f.size());
+  if (n < 0 && errno != EAGAIN)
+    _error = std::strerror(errno), shut();
+  return n == static_cast<ssize_t>(f.size());
+}
+
+bool SerialPort::read(crsf::Channels &c) {
+  uint8_t b[512];
+  bool any = false;
+  for (ssize_t n; _fd >= 0 && (n = ::read(_fd, b, sizeof b)) != 0;) {
+    if (n < 0) {
+      if (errno != EAGAIN && errno != EINTR)
+        _error = std::strerror(errno), shut();
+      break;
+    }
+    any |= _in.feed(b, static_cast<size_t>(n), c);
+  }
+  return any;
+}
+
+void Ports::keep_open() { // (with the lock) again every second, if it does not open
+  const double t = now_s();
+  for (int w : {Usb, Uart})
+    if (!_port[w].is_open() && !_path[w].empty() && (w == Usb || _uart_on) && t - _tried[w] > 1)
+      _tried[w] = t, _port[w].open(_path[w], _baud);
+}
+
+void Ports::uart(bool on, int baud) {
+  std::lock_guard<std::mutex> l(_m);
+  if (on != _uart_on || baud != _baud)
+    _port[Uart].shut(), _at[Uart] = _tried[Uart] = -1e9;
+  _uart_on = on, _baud = baud;
+}
+
+void Ports::send(const crsf::Frame &f) {
+  std::lock_guard<std::mutex> l(_m);
+  for (auto &p : _port)
+    p.send(f);
+}
+
+void Ports::poll() {
+  std::lock_guard<std::mutex> l(_m);
+  keep_open();
+  for (int w : {Usb, Uart})
+    if (_port[w].read(_in[w]))
+      _at[w] = now_s();
+}
+
+bool Ports::newest(Which w, double max_age, crsf::Channels &c) {
+  std::lock_guard<std::mutex> l(_m);
+  if (now_s() - _at[w] > max_age)
+    return false;
+  c = _in[w];
+  return true;
+}
+
+std::string Ports::status() {
+  std::lock_guard<std::mutex> l(_m);
+  const char *usb = "none";
+  if (_port[Usb].is_open()) { // is a computer at the other end? The controller knows
+    usb = "idle";
+    if (DIR *d = ::opendir("/sys/class/udc")) {
+      while (const dirent *e = ::readdir(d)) {
+        std::string s;
+        if (e->d_name[0] != '.' && std::getline(std::ifstream(std::string("/sys/class/udc/") + e->d_name + "/state"), s) && s == "configured")
+          usb = "ready";
+      }
+      ::closedir(d);
+    }
+  }
+  const char *uart = !_uart_on ? "off" : _port[Uart].is_open() ? "ready" : "failed";
+  const double t = now_s();
+  return std::string("ports ") + usb + (t - _at[Usb] < 0.5 ? " 1 " : " 0 ") + uart + (t - _at[Uart] < 0.5 ? " 1" : " 0");
+}
