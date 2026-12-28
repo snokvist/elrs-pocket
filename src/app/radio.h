@@ -34,6 +34,7 @@ private:
   pid_t _pid = -1;
   int _in = -1, _out = -1;
   std::string _line;
+  double _came = 0; // when ch did
   void take(const std::string &l);
 };
 

@@ -18,12 +18,19 @@ for ko in brcmfmac brcmfmac-cyw; do
 	have=$(modinfo -F vermagic ./$ko.ko | cut -d' ' -f1)
 	[ "$have" = "$(uname -r)" ] || { echo "$ko.ko is for the kernel '$have', this is $(uname -r)"; exit 1; }
 done
+for f in elrs-pocket elrs-pocket.png elrs-pocket.sudoers elrs-pocket.desktop elrs-radio elrs-radio.sh usb-serial.sh sdr-up.sh sdr-down.sh patch_fw.py chip.sh LICENSE NOTICE.txt armed.wav disarm.wav rssi_org.wav rssi_red.wav swalert.wav telemco.wav telemko.wav telemok.wav warnng.wav; do
+	[ -s ./$f ] || { echo "$f is missing: nothing has been changed"; exit 1; }
+done
 visudo -cqf ./elrs-pocket.sudoers # (a broken file in sudoers.d breaks sudo)
 install -d -m 755 $L # (root runs these: nobody else may write them)
 install -m 755 elrs-radio elrs-radio.sh usb-serial.sh sdr-up.sh sdr-down.sh patch_fw.py $L/
-install -m 644 chip.sh brcmfmac.ko brcmfmac-cyw.ko $L/
+install -m 644 chip.sh brcmfmac.ko brcmfmac-cyw.ko LICENSE $L/
+rm -rf $L/sounds
+install -d -m 755 $L/sounds
+install -m 644 ./*.wav NOTICE.txt $L/sounds/
 install -m 755 elrs-pocket $A/bin/elrs-pocket
 install -m 644 elrs-pocket.png $A/share/images/elrs-pocket.png
 install -m 440 elrs-pocket.sudoers /etc/sudoers.d/elrs-pocket
 install -m 644 elrs-pocket.desktop $A/applications/elrs-pocket.desktop
+sync # (this board is often just switched off)
 echo "installed: ELRS is in the launcher"

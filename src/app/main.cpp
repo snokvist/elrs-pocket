@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // elrs-pocket: the M5Stack Cardputer Zero as an ExpressLRS receiver and transmitter, by its own Wi-Fi chip.
-//   elrs-pocket [--fb /dev/fb_lcd|none] [--kbd auto|PATH|none] [--keys FIFO] [--shots DIR] [--radio PATH]
-// --keys, --shots: input.h; where Fn+P puts a picture of the screen. --radio: the radio's script, where it is not installed.
+//   elrs-pocket [--fb /dev/fb_lcd|none] [--kbd auto|PATH|none] [--keys FIFO] [--shots DIR] [--radio PATH] [--sounds DIR]
+// --keys, --shots: input.h; where Fn+P puts a picture of the screen. --radio, --sounds: the radio's script and the spoken words, where they
+// are not installed.
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -20,12 +21,12 @@ volatile std::sig_atomic_t g_stop = 0;
 
 int main(int argc, char **argv) {
   const char *home = std::getenv("HOME");
-  std::string fbdev = "/dev/fb_lcd", kbd = "auto", fifo, shots = home ? home : "/tmp", radio = "/usr/local/lib/elrs-pocket/elrs-radio.sh";
+  std::string fbdev = "/dev/fb_lcd", kbd = "auto", fifo, shots = home ? home : "/tmp", radio = "/usr/local/lib/elrs-pocket/elrs-radio.sh", sounds = "/usr/local/lib/elrs-pocket/sounds";
   for (int i = 1; i < argc; i += 2) {
     const std::string k = argv[i];
-    std::string *to = k == "--fb" ? &fbdev : k == "--kbd" ? &kbd : k == "--keys" ? &fifo : k == "--shots" ? &shots : k == "--radio" ? &radio : nullptr;
+    std::string *to = k == "--fb" ? &fbdev : k == "--kbd" ? &kbd : k == "--keys" ? &fifo : k == "--shots" ? &shots : k == "--radio" ? &radio : k == "--sounds" ? &sounds : nullptr;
     if (!to || i + 1 == argc)
-      return std::fprintf(stderr, "elrs-pocket [--fb DEV|none] [--kbd auto|PATH|none] [--keys FIFO] [--shots DIR] [--radio PATH]\n"), 2;
+      return std::fprintf(stderr, "elrs-pocket [--fb DEV|none] [--kbd auto|PATH|none] [--keys FIFO] [--shots DIR] [--radio PATH] [--sounds DIR]\n"), 2;
     *to = argv[i + 1];
   }
   for (const int s : {SIGINT, SIGTERM, SIGHUP})
@@ -44,7 +45,7 @@ int main(int argc, char **argv) {
   if (const std::string e = in.open(kbd == "none" ? "" : kbd, fifo); !e.empty())
     std::fprintf(stderr, "elrs-pocket: %s\n", e.c_str());
 
-  App a(radio, shots);
+  App a(radio, shots, sounds);
   a.begin();
   using Clock = std::chrono::steady_clock;
   auto last = Clock::now(), drawn = last - std::chrono::seconds(1);
