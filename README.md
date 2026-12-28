@@ -67,7 +67,7 @@ The chip turns from sending to receiving in 0.15 ms and back in 0.17 ms.
 
 - The page says how the receiver hears this transmitter: "heard 100%, -74 dBm". "No answer" when five in a row have not come (1.1 to 1.9 s, as a module has it): it is not there, does not hear
   us, or its telemetry is off ("Force telemetry OFF" in its settings).
-- A radio at the USB port or the UART gets link statistics as from a module (CRSF 0x14), four a second, only while answers come in. The power, and the
+- The radio, at the port the sticks come from, gets link statistics as from a module (CRSF 0x14), four a second, only while answers come in. The power, and the
   signal-to-noise ratio of the way back, are not known: 0. Not tried with a real radio.
 - **Not there yet:** what else a receiver sends (battery, GPS, flight mode). It is received, and thrown away.
 - The packet right after an answer can have sticks that are one packet older.

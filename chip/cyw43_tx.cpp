@@ -247,7 +247,7 @@ Cyw43Tx::Report Cyw43Tx::stop() {
     o.push_back({kRead32, kCtl + 4 * i, 1});
   ops(o, v, 48);
   Report r;
-  r.status = v[7], r.sent = v[8], r.faults = v[9] + v[11] + v[21] + v[44], r.untuned = v[28], r.late = v[30], r.empty = v[32], r.slots = v[33];
+  r.status = v[7], r.sent = v[8], r.faults = v[9] + v[11] + v[21], r.deaf = v[44], r.untuned = v[28], r.late = v[30], r.empty = v[32], r.slots = v[33];
   r.hear_us = v[45] / kMhz, r.back_us = v[46] / kMhz;
   r.newest = v[36], r.tune_us = v[37] / kMhz, r.make_us = v[38] / kMhz, r.off_us = v[39] / kMhz, r.on_us = v[27] / kMhz;
   r.spare_ms = v[34] / kMhz / 1000, r.temp_most = static_cast<int>(v[18]), r.temp_before = static_cast<int>(v[19]);

@@ -134,7 +134,10 @@ static void listen(const u16 *v, u32 k, u32 t0)
 	while (rd < b[41]) {
 		u32 *q = HEARD + (((w >> 2) + rd) & 32767);
 		for (i = 0; ((REPORT - rd) & 0xffff) < 64 && ++i < 40000;);
-		if (i == 40000) { b[44]++; break; }		/* it stands still */
+		if (i == 40000) {				/* it stands still: silence for the rest, not what was heard before */
+			for (b[44]++; rd < b[41]; rd++) HEARD[((w >> 2) + rd) & 32767] = 0;
+			break;
+		}
 		*addr = 0x1000 + ((rd * 4) & 0xfff);
 		for (i = 8; i--; q += 8) { q[0] = *data; q[1] = *data; q[2] = *data; q[3] = *data; q[4] = *data; q[5] = *data; q[6] = *data; q[7] = *data; }
 		rd += 64; b[40] = w + 4 * rd; tell(k, t0);

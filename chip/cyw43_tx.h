@@ -48,6 +48,7 @@ public:
     unsigned newest = 0; // of those sent: in their newest version
     int temp_before = 0, temp_most = 0;
     unsigned faults = 0; // on the bus, or words that did not arrive as written: 0
+    unsigned deaf = 0;   // times it was to listen and got no samples
     enum Why { Told, NoHost, Hot, NoSensor, Other } why = Told;
     unsigned status = 0; // the program's own word for it
     double spare_ms = 0; // the least time left before a packet
@@ -58,8 +59,8 @@ public:
   // (after each run, and when it has slept). Throws std::runtime_error. False: not wanted any more, nothing was sent.
   bool start(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first);
   Status status(); // throws when the chip has stood still for half a second
-  void packet(unsigned k, const Cyw43TxPacket &p); // number k, k - slot < kRing; in order. Numbers left out are not sent.
-  // One that is there already is replaced: only while the packet before it has not ended
+  // Number k, k - slot < kRing; in order. Numbers left out are not sent. One that is there already is replaced: only while the packet before it has not ended
+  void packet(unsigned k, const Cyw43TxPacket &p);
   // In place of a packet: in this slot it listens, at the place-th of listen_mhz. heard() gives the samples: 5 MS/s, I Q I Q in 8 bits, listen_bytes() a
   // time, each beginning at a whole number of kBlock. Up to n of them, waiting at most 0.1 s; from another thread. It has to keep up: the chip holds 13 ms
   static Cyw43TxPacket listen(int place);

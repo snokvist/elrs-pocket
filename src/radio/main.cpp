@@ -278,7 +278,7 @@ public:
     int gain = 14;
     unsigned read = 0, of = 0;
   };
-  Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m, int ratio) : _lost(std::max(0.512, 5 * ratio * 1e-6 * m.slot_us)), _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
+  Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m, int ratio) : _lost(std::max(0.512, 5 * ratio * 1e-6 * m.slot_us) + 0.02), _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
   ~Answers() {
     {
       std::lock_guard<std::mutex> l(_mx);
@@ -295,7 +295,7 @@ public:
 
 private:
   static constexpr double kFs = wsdr::Cyw43Rx::kFs;
-  const double _lost; // s without an answer until the receiver counts as gone: five in a row, as ExpressLRS's modules have it
+  const double _lost; // s without an answer until the receiver counts as gone: five in a row, as ExpressLRS's modules have it, and the time it takes to read one
   const size_t _bytes;
   const Mode &_m;
   const uint16_t _seed, _seed16;
@@ -544,9 +544,9 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
           tx.set_gain(gain = a.gain);
         auto link = a.link;
         link.rate_hz = rate, linked = tick;
-        if (a.there)
-          ports.send(crsf::link_frame(link));
-        a.there ? std::printf("back %d %d %d %d %d %d %u %u\n", link.quality, link.dbm1, link.snr, link.down_quality, link.down_dbm, a.gain, a.read, a.of) : std::puts("back none");
+        if (a.there && port >= 0) // (to the radio only: a flight controller at the other port knows the levels without their sign)
+          ports.send_to(static_cast<Ports::Which>(port), crsf::link_frame(link));
+        a.there ? std::printf("back %d %d %d %d %d %d %u %u\n", link.quality, link.antenna && link.dbm2 ? link.dbm2 : link.dbm1, link.snr, link.down_quality, link.down_dbm, a.gain, a.read, a.of) : std::puts("back none");
       }
       if (tick - told > 0.5)
         told = tick;
@@ -555,7 +555,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
     const auto r = tx.stop();
     std::printf("done %u %u %u %u %d %u\n", r.slots, r.sent, r.empty, r.late, r.temp_most, r.newest);
     if (std::getenv("ELRS_TIMES"))
-      std::fprintf(stderr, "times: a retune %.0f us, a packet %.0f, on %.0f, off %.0f; to spare %.2f ms; left out %u, status %x; until it hears %.0f us, back %.0f\n", r.tune_us, r.make_us, r.on_us, r.off_us, r.spare_ms, r.untuned, r.status, r.hear_us, r.back_us);
+      std::fprintf(stderr, "times: a retune %.0f us, a packet %.0f, on %.0f, off %.0f; to spare %.2f ms; left out %u, status %x; until it hears %.0f us, back %.0f; deaf %u\n", r.tune_us, r.make_us, r.on_us, r.off_us, r.spare_ms, r.untuned, r.status, r.hear_us, r.back_us, r.deaf);
     using R = wsdr::Cyw43Tx::Report;
     if (r.why == R::Hot || r.why == R::NoSensor || r.why == R::Other || r.faults) {
       give_up(turn);

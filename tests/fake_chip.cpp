@@ -8,6 +8,7 @@
 // rate as one link: the next sync packet of the hop order says that it is another number of channels.
 // ANSWER="QUALITY LEVEL SNR FROM TO PHRASE": a receiver with that phrase answers in the slots left out for it ("ear SLOT"), from so many seconds after the
 // first of them on, until then. Every second answer is about something else, the first one too.
+// ANSWER_TURNS="A B": A answers, then B that do not come, and so on; each time it says one % less. DEAF: at that answer slot it gets no samples.
 // HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
 #include <chrono>
@@ -76,7 +77,7 @@ bool g_listened = false;
 void listen(uint32_t k, const studio::elrs::Mode &m) {
   using namespace studio::elrs;
   static double first = 0;
-  static unsigned count = 0;
+  static unsigned count = 0, slots = 0;
   if (!first)
     first = now_s();
   SAY("ear %u\n", k);
@@ -89,10 +90,16 @@ void listen(uint32_t k, const studio::elrs::Mode &m) {
   std::normal_distribution<float> g(0, 2.5f);
   std::vector<std::complex<float>> w;
   bool mirrored = false;
-  if (in >> quality >> level >> snr >> from >> to >> phrase && now_s() - first >= from && now_s() - first < to) {
+  unsigned yes = 1, no = 0;
+  if (const char *turns = std::getenv("ANSWER_TURNS"))
+    std::istringstream(turns) >> yes >> no;
+  const unsigned turn = slots / (yes + no), at = slots++ % (yes + no);
+  if (given("DEAF") && static_cast<int>(slots) == given("DEAF"))
+    set(kCtl + 4 * 44, mem(kCtl + 4 * 44) + 1);
+  if (in >> quality >> level >> snr >> from >> to >> phrase && now_s() - first >= from && now_s() - first < to && at < yes) {
     const Uid uid = uid_of_phrase(phrase);
     const bool full = m.bytes == kFullBytes, link = count++ % 2;
-    const uint8_t stats[4] = {static_cast<uint8_t>(-level | 0x80), 0, static_cast<uint8_t>(quality), static_cast<uint8_t>(4 * snr)};
+    const uint8_t stats[4] = {static_cast<uint8_t>((4 - level) | 0x80), static_cast<uint8_t>(-level), static_cast<uint8_t>(quality - static_cast<int>(no ? turn : 0)), static_cast<uint8_t>(4 * snr)};
     uint8_t b[kFullBytes] = {kTelemetry};
     if (full)
       b[0] |= link ? 4 : 0, std::copy(stats, stats + 4, b + 1);

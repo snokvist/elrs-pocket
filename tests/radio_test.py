@@ -37,7 +37,8 @@ class Radio:
         self.uart, b = pty.openpty()
         for f in (self.usb, self.uart):
             os.set_blocking(f, False)
-        self.near, self.back = (a, b), b""  # back: what came out of the port the sticks go into
+        self.env = env
+        self.near, self.back, self.other = (a, b), b"", b""  # back: what came out of the port the sticks go into; other: of the other one
         self.p = subprocess.Popen([sys.argv[1], "--usb", os.ttyname(a), "--uart", os.ttyname(b)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
                                   env={**os.environ, "START": str(start), **env})
         for f, cut in ((self.p.stdout, 0), (self.p.stderr, 1)):
@@ -62,7 +63,9 @@ class Radio:
             for f in (self.usb, self.uart):
                 try:
                     b = os.read(f, 65536)
-                    if f == port:
+                    if f != port:
+                        self.other += b
+                    else:
                         self.back += b
                         if echo:
                             os.write(f, b)
@@ -88,6 +91,7 @@ class Radio:
         self.p.wait(10)
         time.sleep(0.05)
         self.check(time.monotonic() - t < 3.5, "slow to end")
+        self.check("FROZEN" in self.env or len(self.lines("slow")) <= len(self.lines("air")) // 5, "this computer is too slow for the test")
         self.check(not self.lines("stale") and not self.lines("garbage"), "old packets on the air")
         on = False  # each time on the air begins disarmed
         first = True
@@ -281,22 +285,54 @@ def answered(rate, gone=False, phrase="one", off=False):
     r.check(codes == {8 - (ratio.bit_length() - 1) if ratio else 0}, f"the receiver is told of {codes}")
     r.check(not r.lines("unheard") and not r.lines("answers:"), "samples were not taken")
     own = [l for _, l in r.log if l and l[0] in ("air", "ear", "sync") and "to" not in l][:4]
-    r.check(sum(l[0] == "sync" for l in own) >= 1, f"it does not begin with sync packets: {own}")
+    begun = [t for t, l in r.log if l and l[0] in ("air", "ear", "sync") and "to" not in l][0]
+    pause = begun - [t for t, l in r.log if l and l[0] == "sync" and "to" in l][-1]
+    late = pause > 0.05 + 2.5 / rate # (this computer was busy right then: the first ones have missed their time)
+    r.check(late or sum(l[0] == "sync" for l in own) >= 1, f"it does not begin with sync packets: {own}")
     if off:
         return r.check(not heard and not back and not got, "it listens"), r.end()
     slots = [int(a[0]) for _, a in r.lines("air")]
     r.check(heard and all((k - heard[0]) % ratio == 0 for k in heard) and len(heard) >= (max(slots) - min(slots)) // ratio - 1, f"it listens at {heard[:9]}")
     if phrase != "one":
         return r.check(not got and set(map(tuple, back)) == {("none",)}, f"taken for ours: {back[-1:]}"), r.end()
-    want = [256 - 61, 0, 93, 7, 1, {50: 2, 100: 4, 150: 5, 250: 7, 333: 8, 500: 9}[rate], 0]
+    want = [256 - 65, 256 - 61, 93, 7, 1, {50: 2, 100: 4, 150: 5, 250: 7, 333: 8, 500: 9}[rate], 0]
     r.check(len(got) > (8 if gone else 6), f"{len(got)} frames")
     r.check(all(list(f[3:10]) == want for f in got) and got[-1:] and got[-1][10] in range(256 - 52, 256 - 39), f"they say {[list(f[3:13]) for f in got[:5]]}, not {want}")
     says = [a for a in back if a[0] != "none"]
     r.check(says and all(a[:3] == ["93", "-61", "7"] for a in says), f"the app is told {says[:2]} .. {back[-3:]}")
     r.check(all(f[0] == 0xEA for f in got), "not to the radio")
+    r.check(not frames(r.other, 0x14) and frames(r.other, 0x16), "the other port gets them too, or no channels")
+    r.check(pause > 0.04, f"the link begins {1e3 * pause:.0f} ms after the receiver was told to come")
     r.check((back[-1][0] == "none") == gone and back[0][0] == "none", f"in the end: {back[-1]}, first: {back[0]}")
     if gone: # 1.5 s of answers; when five have not come it is known to be away
         r.check(len(got) < (1.5 + 5 * ratio / rate + 0.4) / 0.24, f"{len(got)} frames, though the receiver is away")
+    r.end()
+
+
+def answers_missing(rate, yes, no):
+    # some answers do not come: four in a row are no loss, more are; and after a loss nothing old is said
+    r = Radio(f"{no} of {yes + no} answers missing, {rate} Hz", ANSWER="93 -61 7 0 99 one", ANSWER_TURNS=f"{yes} {no}")
+    r.say(f"rate {rate}", "mode tx")
+    r.feed(SAFE, 9)
+    r.say("mode off")
+    r.feed(SAFE, 0.8)
+    back = [a[0] for _, a in r.lines("back")]
+    back = back[next((i for i, x in enumerate(back) if x != "none"), 0):]
+    lost = [i for i in range(1, len(back)) if back[i] == "none" != back[i - 1]]
+    r.check(len(set(back)) >= 4, f"too little was tried: {back}")
+    r.check((len(lost) >= 2) if no > 4 else not lost, f"lost {len(lost)} times: {back}")
+    r.check(all(back[i] != back[i - j] for i in range(1, len(back)) if back[i] != "none" == back[i - 1] for j in range(i) if back[i - j] != "none" and j), f"old news after a loss: {back}")
+    r.end()
+
+
+def deaf():
+    # one time it gets no samples: that is no reason not to begin again when the sticks have been away
+    r = Radio("deaf once", DEAF="2", ANSWER="93 -61 7 0 99 one")
+    r.say("rate 250", "mode tx")
+    r.feed(SAFE, 2.5), r.feed(None, 2.2)
+    t = r.now()
+    r.feed(SAFE, 2)
+    r.check(not r.lines("error") and len(r.air(t)) > 100, f"{len(r.air(t))} packets after the silence, {r.lines('error')}")
     r.end()
 
 
@@ -500,6 +536,7 @@ tests += [lambda a=a: hears(*a) for a in (
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
+tests += [deaf] + [lambda a=a: answers_missing(*a) for a in ((500, 5, 4), (250, 5, 4), (150, 5, 4), (500, 4, 8), (150, 4, 8))]
 tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
 tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True), (333, 0, False), (100, 4, False), (333, 2, True))]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]

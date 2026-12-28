@@ -528,7 +528,7 @@ static void test_app() {
     for (int i = 0; i < 40; i++, ::usleep(5000)) // (until it has read "sending")
       a.step(in, 0.005);
     a.draw(c);
-    key(a, KEY_R), key(a, KEY_V), key(a, KEY_O); // not while it sends
+    key(a, KEY_R), key(a, KEY_V), key(a, KEY_O), key(a, KEY_T); // not while it sends
     const auto heard = [&](app::App &x, double s) { // sounds played by then
       for (int i = 0; i < s * 200; i++, ::usleep(5000))
         x.step(in, 0.005);
@@ -545,7 +545,7 @@ static void test_app() {
     CHECK(wait(a, in, "mode tx\nmode off\n"));
     CHECK(heard(a, 0.3) == before); // off: the end is not heard
     s.load();
-    CHECK(s.rate == 250 && s.stages == 4 && s.source == "usb" && !s.sound);
+    CHECK(s.rate == 250 && s.stages == 4 && s.source == "usb" && !s.sound && s.answers);
     app::Speaker one(std::string(SOURCE_DIR) + "/third_party/edgetx-sounds"), none(d); // a word, and without its file the tones
     for (app::Speaker *x : {&one, &none}) {
       x->play(app::Sound::Armed);
@@ -685,6 +685,8 @@ static void test_heard() {
   CHECK(heard("state starting", 0.2).empty() && heard("state sending", 0.2) == "--raw " && heard(low, 0.3).empty() && heard(high, 0.2) == "armed.wav " && heard(low, 0.2) == "disarm.wav ");
   // The receiver answers, then does not, then does
   CHECK(heard("back none", 0.1).empty() && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemco.wav " && heard("back none", 0.2) == "telemko.wav " && heard("back 93 -61 7 100 -50 14 1 1", 0.2) == "telemok.wav ");
+  heard("state off", 0.2), key(KEY_ENTER), heard("state waiting", 0.05), heard("state starting", 0.05); // (another run: it has to answer first)
+  CHECK(heard("state sending", 0.5) == "--raw ");
   // What changes while it sends is written when it is off the air, also when the app ends then
   script(d + "/pw-play", "echo \"${1##*/}\" >> " + d + "/heard\ntrap 'echo cut >> " + d + "/heard; exit' TERM\nsleep 1 &\nwait\n");
   CHECK(heard(high, 0.2) == "armed.wav ");

@@ -58,7 +58,7 @@ public:
   using Head = std::array<uint32_t, 40>; // for the chip, as chip/tx/tx.c has them
   using Packet = std::array<uint32_t, 12>;
   Head head() const;
-  // Number k: its 8 or 13 bytes, and what the chip makes it from. One or two sync packets at each pass of the sync channel, two at the first ones
+  // Number k: its 8 or 13 bytes, and what the chip makes it from. One or two sync packets at each pass of the sync channel, two at the first ones (one at 50 Hz, which has only two packets a hop)
   void packet(unsigned k, const crsf::Channels &c, uint8_t *bytes, Packet &p);
   // A sync packet on the sync channel that says: go on at this rate. A receiver that waits at this Packer's rate goes there at once
   void announce(unsigned k, int rate_hz, Packet &p);
