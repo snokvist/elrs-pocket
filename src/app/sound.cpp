@@ -21,36 +21,50 @@ std::vector<Sound> Ear::step(const Now &n, double dt) {
   const bool same = !_first && n.rx == _was.rx; // (another page: begins anew, and silently)
   const auto live = [](const Now &x) { return x.state == (x.rx ? "locked" : "sending"); };
   if (!same)
-    _lost = false;
-  if (!same || n.state != was)
-    _in = 0, _warned = false;
-  else
-    _in += dt;
-  _low += dt;
+    _lost = _armed = false;
+  _in = same && n.state == was ? _in + dt : 0, _low += dt;
   if (same && n.error && !_was.error)
     out.push_back(Sound::Error);
   if (same && live(n) && !live(_was))
     out.push_back(!n.rx ? Sound::Begin : _lost ? Sound::Recovered : Sound::Connected);
   if (same && live(_was) && !live(n) && !n.error) {
-    if (n.state != "off")
-      out.push_back(n.rx ? Sound::Lost : Sound::NoSticks), _lost = true;
-    else if (!n.rx)
-      out.push_back(Sound::End);
+    if (n.rx && n.state != "off")
+      out.push_back(Sound::Lost), _lost = true;
+    else if (!n.rx && n.state == "off")
+      out.push_back(Sound::End), _armed = false; // (its last packets say so)
   }
   if (!live(n)) {
-    _aux1 = -1;
+    _new = true;
   } else if (n.sticks) {
-    if (n.aux1 ? _aux1 != 1 : _aux1 == 1)
+    if (n.aux1 != _armed || (n.aux1 && _new)) // (still armed after a loss: once more)
       out.push_back(n.aux1 ? Sound::Armed : Sound::Disarmed);
-    _aux1 = n.aux1;
+    _armed = n.aux1, _new = false;
   }
-  // It was told to send, and does not: no sticks, or AUX1 is on
-  if (!n.rx && n.state == "waiting" && _in > 1 && !_warned)
-    out.push_back(n.sticks ? Sound::Switch : Sound::NoSticks), _warned = true;
+  // It was told to send, and does not: no sticks, or AUX1 is on. (Which one shows some 0.05 s after it has begun to wait)
+  const Why why = n.rx || n.state != "waiting" ? Why::None : !n.sticks ? Why::NoSticks : n.aux1 ? Why::Switch : Why::None;
+  _since = same && why == _why ? _since + dt : 0, _why = why;
+  if (why == Why::None && n.state != "waiting")
+    _said = why;
+  if (why != Why::None && why != _said && _since > 0.4)
+    out.push_back(why == Why::Switch ? Sound::Switch : Sound::NoSticks), _said = why;
   if (n.rx && live(n) && _in > 2 && n.quality < 70 && _low > (n.quality < 50 ? 5 : 10)) // (at first it is not known yet)
     out.push_back(n.quality < 50 ? Sound::Critical : Sound::Low), _low = 0;
   _was = n, _first = false;
   return out;
+}
+
+static int about(Sound s) {
+  switch (s) {
+  case Sound::Connected:
+  case Sound::Recovered:
+  case Sound::Lost: return 0;
+  case Sound::Low:
+  case Sound::Critical: return 1;
+  case Sound::Armed:
+  case Sound::Disarmed: return 2;
+  case Sound::Error: return 3;
+  default: return 4;
+  }
 }
 
 std::string word(Sound s) {
@@ -103,7 +117,10 @@ std::vector<short> tones(Sound s) {
 void Speaker::play(Sound s) {
   if (_none)
     return;
+  _next.erase(std::remove_if(_next.begin(), _next.end(), [&](Sound x) { return about(x) == about(s); }), _next.end());
   _next.push_back(s);
+  if (_pid > 0 && about(s) == 2 && about(_now) == 1) // ("RF signal critical" is long: this cannot wait for its end)
+    ::kill(_pid, SIGTERM);
   if (_next.size() > kMost)
     _next.pop_front();
 }
@@ -139,12 +156,13 @@ void Speaker::begin(Sound s) {
   int p[2];
   if (::pipe2(p, O_CLOEXEC) != 0)
     return;
-  _t = 0, _pid = ::fork();
+  _t = 0, _now = s, _pid = ::fork();
   if (_pid == 0) {
     ::dup2(p[0], 0);
     if (const int null = ::open("/dev/null", O_WRONLY); null >= 0)
       ::dup2(null, 1), ::dup2(null, 2);
     std::signal(SIGPIPE, SIG_DFL);
+    ::alarm(6); // (should it hang, and this app be gone)
     if (there)
       ::execlp("pw-play", "pw-play", file.c_str(), static_cast<char *>(nullptr));
     ::execlp("pw-play", "pw-play", "--raw", "--format", "s16", "--rate", "24000", "--channels", "1", "-", static_cast<char *>(nullptr));

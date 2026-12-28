@@ -408,19 +408,32 @@ static void test_ear() { // what is heard, and that nothing is said twice, or th
   CHECK(for_s(1) == List{Sound::Recovered});
   n.sticks = true;
   CHECK(for_s(1) == List{Sound::Armed});
+  n.state = "searching", n.sticks = false, for_s(3), n.state = "locked", n.sticks = true, n.aux1 = false; // back, and disarmed meanwhile
+  CHECK((for_s(1) == List{Sound::Recovered, Sound::Disarmed}));
+  n.state = "searching", n.sticks = false, for_s(3), n.state = "locked", n.sticks = true;
+  CHECK(for_s(1) == List{Sound::Recovered});
+  n.aux1 = true, for_s(1);
   n.rx = false, n.state = "off", n.sticks = false, n.aux1 = false; // the other page
   CHECK(for_s(1).empty());
   n.state = "starting";
   CHECK(for_s(3).empty());
   n.state = "waiting";
-  CHECK(for_s(0.5).empty() && for_s(8) == List{Sound::NoSticks});
+  CHECK(for_s(0.3).empty() && for_s(8) == List{Sound::NoSticks});
+  n.sticks = n.aux1 = true; // they come, with AUX1 on
+  CHECK(for_s(8) == List{Sound::Switch});
+  n.aux1 = false, for_s(0.1), n.sticks = false;
+  CHECK(for_s(8) == List{Sound::NoSticks});
   n.state = "starting", for_s(1), n.state = "waiting", n.sticks = n.aux1 = true;
   CHECK(for_s(8) == List{Sound::Switch});
   n.aux1 = false;
   n.state = "sending", n.sticks = true, n.quality = 0;
   CHECK(for_s(5) == List{Sound::Begin});
   n.state = "waiting", n.sticks = false; // the sticks stay away
-  CHECK((for_s(5) == List{Sound::NoSticks, Sound::NoSticks}));
+  CHECK(for_s(5) == List{Sound::NoSticks});
+  n.state = "sending", n.sticks = true, for_s(1), n.state = "waiting", n.sticks = false; // AUX1 went on while the chip started: the channels come right after
+  CHECK(for_s(0.05).empty());
+  n.sticks = n.aux1 = true;
+  CHECK(for_s(5) == List{Sound::Switch});
   n.state = "sending", n.sticks = true, n.aux1 = true;
   CHECK((for_s(1) == List{Sound::Begin, Sound::Armed}));
   n.aux1 = false;
@@ -499,9 +512,13 @@ static void test_app() {
     };
     CHECK(heard(a, 0.3) == 1 && std::atoi(text(d + "/heard").c_str()) == static_cast<int>(2 * app::tones(app::Sound::Begin).size()));
     key(a, KEY_M); // (this one is there while it sends)
+    const long before = heard(a, 0.2);
+    app::Settings s;
+    s.load();
+    CHECK(s.sound); // (not written while it sends: the card can take longer than the sticks may stay away)
     key(a, KEY_ESC);
     CHECK(wait(a, in, "mode tx\nmode off\n"));
-    app::Settings s;
+    CHECK(heard(a, 0.3) == before); // off: the end is not heard
     s.load();
     CHECK(s.rate == 250 && s.stages == 4 && s.source == "usb" && !s.sound);
     app::Speaker one(std::string(SOURCE_DIR) + "/third_party/edgetx-sounds"), none(d); // a word, and without its file the tones
@@ -510,9 +527,30 @@ static void test_app() {
       for (int i = 0; i < 40; i++, ::usleep(5000))
         x->step(0.005);
     }
+    const auto names = [&] {
+      std::string all, t = text(d + "/heard");
+      for (size_t nl; (nl = t.find('\n')) != std::string::npos; t.erase(0, nl + 1))
+        all += t.substr(0, nl).substr(t.substr(0, nl).rfind('/') + 1) + " ";
+      return all;
+    };
     CHECK(text(d + "/heard").find("edgetx-sounds/armed.wav\n" + std::to_string(2 * app::tones(app::Sound::Armed).size()) + "\n") != std::string::npos);
-    const long before = heard(a, 0);
-    CHECK(heard(a, 0.3) == before); // off: the end is not heard
+    // While a long one plays: only the last word about each thing is still said after it; and about arming at once when it is the weak link's
+    script(d + "/pw-play", "echo \"$1\" >> " + d + "/heard\nexec sleep 0.3\n");
+    for (const auto &[first, then] : std::vector<std::pair<app::Sound, std::string>>{{app::Sound::Connected, "telemco.wav telemko.wav armed.wav "}, {app::Sound::Critical, "rssi_red.wav telemko.wav armed.wav "}}) {
+      std::ofstream(d + "/heard").close();
+      app::Speaker x(std::string(SOURCE_DIR) + "/third_party/edgetx-sounds");
+      const auto run = [&](double s) {
+        for (int i = 0; i < s * 200; i++, ::usleep(5000))
+          x.step(0.005);
+      };
+      x.play(first), run(0.1);
+      for (const app::Sound y : {app::Sound::Armed, app::Sound::Lost, app::Sound::Recovered, app::Sound::Disarmed, app::Sound::Lost, app::Sound::Armed})
+        x.play(y);
+      run(0.1);
+      CHECK((names() == (first == app::Sound::Critical ? "rssi_red.wav telemko.wav " : "telemco.wav "))); // (cut short; or not)
+      run(1);
+      CHECK(names() == then);
+    }
   }
   std::filesystem::remove_all(d);
 }

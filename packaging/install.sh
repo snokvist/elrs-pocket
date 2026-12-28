@@ -24,7 +24,7 @@ install -m 755 elrs-radio elrs-radio.sh usb-serial.sh sdr-up.sh sdr-down.sh patc
 install -m 644 chip.sh brcmfmac.ko brcmfmac-cyw.ko $L/
 rm -rf $L/sounds
 install -d -m 755 $L/sounds
-install -m 644 ./*.wav $L/sounds/
+install -m 644 ./*.wav NOTICE.txt $L/sounds/
 install -m 755 elrs-pocket $A/bin/elrs-pocket
 install -m 644 elrs-pocket.png $A/share/images/elrs-pocket.png
 install -m 440 elrs-pocket.sudoers /etc/sudoers.d/elrs-pocket

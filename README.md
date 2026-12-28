@@ -54,10 +54,10 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 | "armed", "disarmed" | AUX1 |
 | two tones up, two down | TRANSMIT: on the air, off the air |
 | "switch warning" | told to send, but AUX1 is on: it waits until that is off |
-| two long tones down | no sticks come in |
+| two long tones down | no sticks come in, or no more |
 | "warning" | an error; the page says which |
 
-"Disarmed" is said only when it comes over the air: a link lost while armed says "lost" and no more. Whether the receiver hears this transmitter
+"Disarmed" is said only when it comes over the air: a link lost while armed says "lost" and no more, until it is back. Whether the receiver hears this transmitter
 is not known without telemetry, so there is no word for it yet.
 
 ## Delay

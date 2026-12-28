@@ -144,8 +144,7 @@ void App::typing(const Press &p) {
     if (_typed.empty())
       return;
     _set.phrase = _typed, _typed.clear(), _typing = false;
-    if (const std::string w = _set.save(); !w.empty())
-      _toast.show("not kept: " + w, 4000);
+    save();
     _radio.tell("mode off"), _radio.tell("phrase " + _set.phrase);
     go(_page);
   } else if (p.code == KEY_ESC) {
@@ -188,8 +187,8 @@ void App::key(const Press &p, Canvas &c) {
     _set.sound = !_set.sound;
     if (!_set.sound)
       _speaker.quiet();
-    const std::string w = _set.save();
-    return _toast.show(!w.empty() ? "not kept: " + w : _set.sound ? "sounds on" : "sounds off");
+    _toast.show(_set.sound ? "sounds on" : "sounds off"), _unsaved = true; // (step() saves it)
+    return;
   }
   if (on_air && _set.source == "keys")
     _keys.press(p); // (its letters are none of those below)
@@ -231,9 +230,18 @@ void App::key(const Press &p, Canvas &c) {
   }
   default: return;
   }
-  changed();
+  changed(), save();
+}
+
+void App::save() {
+  _unsaved = false;
   if (const std::string w = _set.save(); !w.empty())
     _toast.show("not kept: " + w, 4000);
+}
+
+App::~App() {
+  if (_unsaved)
+    _radio.stop(), save(); // (first off the air)
 }
 
 void App::hear(double dt) {
@@ -249,6 +257,8 @@ void App::step(const Input &in, double dt) {
   _t += dt;
   _radio.update();
   hear(dt);
+  if (_unsaved && !sending())
+    save();
   if (!sending())
     return _keys.reset();
   if (in.lost() && _set.source == "keys") // nobody could disarm it any more

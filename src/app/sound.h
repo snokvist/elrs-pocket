@@ -27,9 +27,10 @@ public:
 
 private:
   Now _was;
-  bool _first = true, _warned = false, _lost = false; // _lost: there was a link on this page
-  int _aux1 = -1;                // -1: not known, since there is no link
-  double _in = 0, _low = 0;      // seconds in this state; since it said "low"
+  bool _first = true, _lost = false; // _lost: there was a link on this page
+  bool _armed = false, _new = true;  // the last word about it; no channels yet since the link is there
+  enum class Why { None, NoSticks, Switch } _why = Why::None, _said = Why::None; // it waits, told to send
+  double _in = 0, _low = 0, _since = 0; // seconds in this state; since it said "low"; that it waits for the same
 };
 
 std::string word(Sound s);         // the file with what EdgeTX says, or ""
@@ -39,13 +40,14 @@ class Speaker {
 public:
   explicit Speaker(std::string words) : _words(std::move(words)) {} // the folder
   ~Speaker() { quiet(false); }
-  void play(Sound s);            // after those that are not over yet
+  void play(Sound s);            // after those that are not over yet; one still to come about the same thing is no news any more
   void step(double dt);          // never waits
   void quiet(bool now = true);   // forgets what is still to come; now: also what is being heard
 
 private:
   const std::string _words;
   std::deque<Sound> _next;
+  Sound _now = Sound::End;       // what _pid plays
   pid_t _pid = -1;
   double _t = 0;
   bool _none = false;            // there is no pw-play

@@ -1,0 +1,8 @@
+These sounds are EdgeTX's: https://github.com/EdgeTX/edgetx-sdcard-sounds, folder SOUNDS/en,
+commit dee92eb5f785931da621adb26f18578c0d401ed9. (c) the EdgeTX project and its contributors.
+GNU General Public License, version 2: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+and the file LICENSE of elrs-pocket.
+
+Changed for elrs-pocket on 2026-12-28, all nine files: the silence before and after the words is
+cut off, and they are written as WAV, 16 bits, 16 kHz, one channel (some were MP3 in a .wav).
+Their names and what they say are as they were.
