@@ -43,6 +43,23 @@ int usual_ratio(int rate_hz);
 // What an answer (8 or 13 bytes, their CRC checked) says about how the receiver hears us. False: it is about something else
 bool link_of(const uint8_t *b, bool full, crsf::Both &out);
 
+// What the receiver's flight controller says, a CRSF frame at a time, comes in pieces: 5 bytes in an answer, at the "Full" rates 10, or 6 beside how it hears us.
+// They have numbers from 1 on, the last one 0. The receiver says the same piece until the stick packets tell it that it has come: by a bit that is
+// turned over with each. When it does not get on it says so (the highest number), and both begin anew
+class Pieces {
+public:
+  explicit Pieces(bool full) : _full(full) {}
+  bool take(const uint8_t *b, crsf::Frame &whole); // an answer, its CRC checked. True: whole is a frame, for the radio
+  bool turned() const { return _turned; }          // for Packer::confirm()
+
+private:
+  bool _full;
+  bool _turned = false;
+  int _next = 1;
+  size_t _last = 0; // where in _f the last piece begins
+  crsf::Frame _f;
+};
+
 // A transmitter's packets. "Hybrid" switches; at the "Full" rates 8 channels and AUX1.
 class Packer {
 public:
@@ -52,6 +69,7 @@ public:
   void begin(unsigned k) { _first = k; }
   bool answer(unsigned k) const { return _ratio && (k - _first) % static_cast<unsigned>(_ratio) == 0; }
   int place(unsigned k) const { return _los.at(channel(k)); } // of number k's frequency in los()
+  void confirm(bool turned) { _turned = turned; } // in all stick packets from now on: Pieces::turned()
   const studio::elrs::Mode &mode() const { return _m; }
   bool mirrored() const { return !(_uid[5] & 1); } // its chirps run the other way ("InvertIQ" is the UID's last bit)
   const std::vector<int> &los() const { return _order; } // the oscillator's frequencies, MHz: a packet names one by its place
@@ -72,6 +90,7 @@ private:
   const studio::elrs::Mode &_m;
   const int _ratio;
   unsigned _first = 0;
+  bool _turned = false;
   const studio::elrs::Uid _uid;
   const uint16_t _seed;
   const std::array<uint8_t, studio::elrs::kHopLength> _seq;

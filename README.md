@@ -69,7 +69,10 @@ The chip turns from sending to receiving in 0.15 ms and back in 0.17 ms.
   us, or its telemetry is off ("Force telemetry OFF" in its settings).
 - The radio, at the port the sticks come from, gets link statistics as from a module (CRSF 0x14), four a second, only while answers come in. The power, and the
   signal-to-noise ratio of the way back, are not known: 0. Not tried with a real radio.
-- **Not there yet:** what else a receiver sends (battery, GPS, flight mode). It is received, and thrown away.
+- **What the flight controller says** (battery, GPS, flight mode, vario ..) goes to the same radio as it came, one CRSF frame at a time, once it is whole and
+  its checksum is right. Not channels, link statistics or timing: those are never taken from the air. The page shows the voltage and the mAh used, the flight mode and the number of satellites: grey after 20 s without news, gone after 60.
+- It is slow, as with a module at these ratios: a frame each 0.8 s at 100 and 333 Hz, 1.3 to 2.2 s at the others; long ones (60 bytes) up to 8 s. When the
+  app has just been started, the first one can take 10 to 16 s: the receiver still waits for an answer to what it said last.
 - The packet right after an answer can have sticks that are one packet older.
 
 ## Delay
@@ -142,6 +145,7 @@ CRSF, 8N1, both directions, the same on both.
 | The same port with the switch at "host" | comes and goes, Ethernet stays |
 | Receive and transmit in turns, also in the middle of a start, transmitter off | each as told, no error |
 | TRANSMIT at 100 and 333 Hz to a real ExpressLRS receiver | 64 of 75 jumps of a stick; the 11 others: 10 came before it had the link (once it took 5.3 s), 1 not cleared up. Armed four times at each, disarmed each time |
+| Flight data: a computer in the place of a flight controller at the receiver's USB port | at all six rates each frame as it was said, 1 to 2.5 s old (medians) |
 | Telemetry from a receiver in the same room | read at all six rates, the first 0.5 to 2.5 s after it began to send; the quality it reports: 99 to 100 % |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 

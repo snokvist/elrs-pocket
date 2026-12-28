@@ -63,6 +63,39 @@ Frame timing_frame(double period_s, double early_s) {
   return frame(0x3A, p, kRadio);
 }
 
+bool for_radio(Frame &f) {
+  if (f.size() < 4 || f[1] < 2 || f[1] > 62 || f.size() < f[1] + 2u || crc8(&f[2], f[1] - 1u) != f[f[1] + 1u])
+    return false;
+  if ((f[2] >= 0x14 && f[2] <= 0x17) || f[2] == 0x1C || f[2] == 0x1D || f[2] == 0x3A || f[0] == 0x10) // (0x10: a piece of MAVLink, which is no CRSF)
+    return false;
+  for (size_t i = 3; i + kLoad + 4 <= f.size(); i++) // channels inside of it: whoever gets it damaged looks for the next frame in there
+    if (f[i + 1] == kLoad + 2 && f[i + 2] == 0x16 && crc8(&f[i + 2], kLoad + 1) == f[i + kLoad + 3])
+      return false;
+  f.resize(f[1] + 2u), f[0] = kRadio;
+  return true;
+}
+
+About about(const Frame &f, Flight &out) {
+  const uint8_t *p = f.data() + 3; // (the high bytes first)
+  const size_t n = f.size() - 4;
+  const auto two = [&](size_t at) { return p[at] << 8 | p[at + 1]; };
+  if (f[2] == 0x08 && n >= 8) {
+    out.volts = two(0) / 10.0, out.amps = two(2) / 10.0, out.mah = p[4] << 16 | two(5), out.percent = p[7];
+    return About::Battery;
+  }
+  if (f[2] == 0x02 && n >= 15) { // (where it is, and its heading: the radio has them)
+    out.kmh = (two(8) + 5) / 10, out.metres = two(12) - 1000, out.satellites = p[14];
+    return About::Gps;
+  }
+  if (f[2] == 0x21) {
+    out.mode.clear();
+    for (size_t i = 0; i < n && p[i] && out.mode.size() < 14; i++)
+      out.mode += p[i] > ' ' && p[i] < 127 ? static_cast<char>(p[i]) : '_';
+    return About::Mode;
+  }
+  return About::Other;
+}
+
 bool Parser::feed(const uint8_t *b, size_t n, Channels &out) {
   _b.insert(_b.end(), b, b + n);
   bool any = false;
@@ -80,7 +113,7 @@ bool Parser::feed(const uint8_t *b, size_t n, Channels &out) {
       i++;
       continue;
     }
-    if (_b[i + 2] == 0x16 && len == kLoad + 2) {
+    if (_b[i + 2] == 0x16 && len == kLoad + 2 && _b[i] != kRadio) {
       out.fill(0);
       for (size_t k = 0; k < 16 * 11; k++)
         out[k / 11] = static_cast<uint16_t>(out[k / 11] | (_b[i + 3 + k / 8] >> (k % 8) & 1) << (k % 11));

@@ -378,11 +378,20 @@ void App::draw(Canvas &c) {
     c.text_scaled(190, 18, s == "waiting" ? "WAIT" : armed ? "ARMED" : "SAFE", s == "waiting" ? kWarn : armed ? kErr : kOk, 2);
     int y = 52;
     const auto row = [&](const char *name, const std::string &v, Px col = kText) { c.text(190, y, name, kDim), c.text(232, y, v, col), y += 13; };
-    row("from", _set.source == "keys" ? "keys" : _set.source == "usb" ? "USB" : "UART");
+    // What the model says takes the first two rows
+    const auto volts = RadioClient::battery(_radio.flight, _radio.now), mode = RadioClient::mode(_radio.flight, _radio.now), sats = RadioClient::satellites(_radio.flight, _radio.now);
+    if (s == "sending" && !volts.text.empty())
+      row("batt", volts.text, volts.news ? kText : kDim);
+    else
+      row("from", _set.source == "keys" ? "keys" : _set.source == "usb" ? "USB" : "UART");
     if (s == "waiting") {
       draw_wrapped(c, 190, y, 126, _radio.sticks ? "Switch AUX1 off (disarm) to begin" : "for sticks to come in", kWarn, 112);
     } else {
-      row("chip", std::to_string(_radio.tx.temp) + " C, " + std::to_string(_radio.tx.seconds) + " s", _radio.tx.temp >= 75 ? kErr : kText);
+      if (!(mode.text + sats.text).empty() && _radio.tx.temp < 70) {
+        const int after = mode.text.empty() ? 232 : c.text(232, y, mode.text + " ", mode.news ? kText : kDim);
+        c.text(after, y, sats.text, sats.news ? kText : kDim), row("model", "");
+      } else
+        row("chip", std::to_string(_radio.tx.temp) + " C, " + std::to_string(_radio.tx.seconds) + " s", _radio.tx.temp >= 75 ? kErr : kText);
       if (_radio.tx.silent)
         row("", "NO STICKS", kErr);
       else
