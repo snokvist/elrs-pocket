@@ -164,9 +164,9 @@ def stopped():
     r.end()
 
 
-def held_up(rate, ms, bye):
+def held_up(rate, ms, bye, **at):
     # the program does not get on for a while right after the first disarmed packet: what is in store on the chip then must not say armed
-    r = Radio(f"held up {ms} ms at {rate} Hz{', stopped' if bye else ''}", HELD_UP=str(ms))
+    r = Radio(f"held up {ms} ms at {rate} Hz{', stopped' if bye else ''}{' ' + str(at) if at else ''}", HELD_UP=str(ms), **at)
     r.say(f"rate {rate}", "mode tx")
     r.feed(SAFE, 1.3), r.feed(ARMED, 0.5)
     if bye:
@@ -289,6 +289,7 @@ def new_phrase():
 
 tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, newest, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate]
 tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (250, 12, False), (500, 6, False), (500, 30, False), (250, 30, True), (500, 30, True))]
+tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True))]
 threads = [threading.Thread(target=f) for f in tests]
 for t in threads:
     t.start()

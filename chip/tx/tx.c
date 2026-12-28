@@ -140,7 +140,7 @@ __attribute__((section(".text.entry"))) int entry(void)
 		if (b[31]) break;
 		if ((int)(b[29] - k) <= 0) {			/* nothing there to send */
 			b[32]++;
-			if (++none * (b[3] >> 10) > 160000) { b[7] = 0x400; break; }	/* a second without the host: the end */
+			if ((none += b[3] >> 10) > 160000) { b[7] = 0x400; break; }	/* a second without the host: the end */
 			continue;
 		}
 		none = 0;

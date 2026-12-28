@@ -2,8 +2,8 @@
 // A chip that is only memory, in place of cyw43_chip.cpp and cyw43.cpp: the sender (chip/cyw43_tx.cpp) and the radio program run on it
 // as they are. It goes through its slots as chip/tx/tx.c does, and says on stderr what would go on the air: "air SLOT AUX1 THROTTLE",
 // "sync SLOT", "stale SLOT" (not the packet of this slot), "begin", "end". START: seconds a start takes. DAMAGED: the tones do not arrive in it as they were written.
-// HOT: it is too hot. FROZEN: at that slot its program stands still. HELD_UP: so many ms the host does not get on, once, right after the first disarmed packet that
-// follows an armed one ("held").
+// HOT: it is too hot. FROZEN: at that slot its program stands still. HELD_UP: so many ms the host does not get on ("held"), once: right after the first disarmed
+// packet that follows an armed one is on the air, or with HELD_AT=newest in the middle of handing it over, when only that one is there.
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -32,6 +32,23 @@ uint32_t mem(uint32_t a) { std::lock_guard<std::mutex> l(g_m); return g_mem[a]; 
 void set(uint32_t a, uint32_t v) { std::lock_guard<std::mutex> l(g_m); g_mem[a] = v; }
 #define SAY(...) (std::fprintf(stderr, "%.3f ", now_s()), std::fprintf(stderr, __VA_ARGS__))
 
+void hold() {
+  static bool held = false;
+  if (!held)
+    held = true, SAY("held\n"), nap(given("HELD_UP") * 1e-3);
+}
+
+// AUX1 in the packet at that place; -1: it is another kind, or none
+int aux1(uint32_t p) {
+  using namespace studio::elrs;
+  const Mode *m = mode_for(static_cast<int>(std::lround(163.2e6 / mem(kCtl + 4 * 3))));
+  std::vector<int> sy;
+  for (uint32_t i = 0; i < mem(kHead + 4); i++)
+    sy.push_back(static_cast<int>(mem(p + 4 + i / 4 * 4) >> (8 * (i % 4)) & 255));
+  uint8_t b[kBytes];
+  return m && bytes_from_symbols(sy.data(), *m, b) && packet_type(b) == kSticks ? b[6] >> 7 : -1;
+}
+
 // k: the slot. The newest version of its packet, if there is one
 void send(uint32_t k) {
   using namespace studio::elrs;
@@ -58,7 +75,7 @@ void send(uint32_t k) {
     SAY("stale %u\n", k);
   SAY("air %u %d %d\n", k, b[6] >> 7, s[2]);
   static int armed = 0;
-  if (armed && !(b[6] >> 7) && given("HELD_UP"))
+  if (armed && !(b[6] >> 7) && given("HELD_UP") && !std::getenv("HELD_AT"))
     g_hold = true;
   armed = b[6] >> 7;
 }
@@ -67,7 +84,7 @@ void cpu() {
   SAY("begin\n");
   double slot = mem(kCtl + 4 * 3) / 163.2e6;
   double t = now_s() + 0.003;
-  int none = 0;
+  double none = 0;
   uint32_t k = 0;
   const auto tell = [&] { nap(1e-4), set(kCtl + 4 * 35, k << 24 | (static_cast<uint32_t>(static_cast<int32_t>((t - now_s()) * 163.2e6 / 16)) & 0xffffff)); };
   const auto there = [&] { return static_cast<int>(mem(kCtl + 4 * 29) - k) > 0; };
@@ -87,7 +104,7 @@ void cpu() {
     }
     if (!there()) {
       set(kCtl + 4 * 32, mem(kCtl + 4 * 32) + 1);
-      if (++none * slot > 1) {
+      if ((none += slot) > 1) {
         set(kCtl + 4 * 7, 0x400);
         break;
       }
@@ -134,12 +151,11 @@ void Cyw43Chip::reset() {
   g_mem.clear(), g_mem[kIoctlAt] = kIoctl, g_used = false;
 }
 void Cyw43Chip::ops(const std::vector<Op> &o, uint32_t *r, size_t) {
-  static bool held = false;
-  if (g_hold.exchange(false) && !held)
-    held = true, SAY("held\n"), nap(given("HELD_UP") * 1e-3);
-  std::lock_guard<std::mutex> l(g_m);
+  if (g_hold.exchange(false))
+    hold();
   for (size_t i = 0; i < o.size(); i++) {
     const Op &x = o[i];
+    std::unique_lock<std::mutex> l(g_m); // (one after another: the chip can see what is between two of them)
     if (x.op == kRead32) {
       *r++ = g_mem[x.addr];
     } else if (x.op == kBlock) {
@@ -148,6 +164,14 @@ void Cyw43Chip::ops(const std::vector<Op> &o, uint32_t *r, size_t) {
       i += (x.val + sizeof(Op) - 1) / sizeof(Op);
     } else {
       g_mem[x.addr] = x.val;
+      if (x.addr == kCtl + 4 * 5 && std::getenv("HELD_AT")) {
+        l.unlock();
+        static int armed = 0;
+        const int a = aux1(kPkt + 64 * ((x.val - 1) & 31) + 64 * 32);
+        if (armed && a == 0)
+          hold();
+        armed = a < 0 ? armed : a;
+      }
     }
   }
 }
