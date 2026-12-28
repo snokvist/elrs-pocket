@@ -61,7 +61,7 @@ void Cyw43Rx::start(const Cyw43Config &c) {
       begin(c);
       return;
     } catch (const std::exception &) {
-      if (n == 3 || find(nullptr).empty())
+      if (n == 3)
         throw;
       shut(), reset();
     }

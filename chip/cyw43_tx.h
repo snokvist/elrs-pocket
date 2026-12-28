@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "cyw43_chip.h"
@@ -20,6 +21,7 @@ struct Cyw43TxConfig {
   int stages = 2; // of the amplifier's eight: 1, 2, 4 or 8; twice as many are about 6 dB more
   int hot = 85;   // degrees C, by the chip's own sensor, at which it stops
   bool dry = false; // everything but the transmitter
+  std::function<bool()> go_on; // asked right before it would go on the air: is it still wanted?
 };
 
 class Cyw43Tx : private Cyw43Chip {
@@ -41,14 +43,15 @@ public:
   };
   ~Cyw43Tx();
   // Loads the chip and begins with these packets, numbers 0 and on. About 1 s, 4 more when the chip has to be started anew first
-  // (after each run, and when it has slept). Throws std::runtime_error.
-  void start(const Cyw43TxConfig &c, const std::vector<uint32_t> &first);
+  // (after each run, and when it has slept). Throws std::runtime_error. False: not wanted any more, nothing was sent.
+  bool start(const Cyw43TxConfig &c, const std::vector<uint32_t> &first);
   Status status();
-  void packet(unsigned k, const uint32_t *words); // number k, k - slot < kRing; in order, but slots that went by are left out
+  void packet(unsigned k, const uint32_t *words); // number k, k - slot < kRing; in order. Numbers left out are not sent
   Report stop();                                  // at the next slot's end; throws when it does not end
 
 private:
   bool _running = false;
+  unsigned _count = 0; // packets the chip has been told of
   bool begin(const Cyw43TxConfig &c, const std::vector<uint32_t> &first);
 };
 

@@ -5,7 +5,7 @@ The M5Stack Cardputer Zero as an **ExpressLRS receiver and transmitter**, by its
 - **RECEIVE:** hears a radio with your binding phrase, shows its sticks and the link, and gives the channels out as CRSF, as a receiver does.
 - **TRANSMIT:** sends sticks to whatever is bound to the phrase: from the board's keys, or from CRSF that comes in on a serial port.
 - On both pages the channels go out on **two serial ports at once**: the right USB-C port, where a computer sees a serial port, and the UART on
-  the Grove port.
+  the Grove port. (When sticks come in by one of them, they go out by the other only.)
 
 It needs nothing but the board: no wsdr-pocket, no waybeam-sdr. ExpressLRS 3.x, 2.4 GHz, **50 Hz**.
 
@@ -53,8 +53,11 @@ CRSF, 8N1, both directions, the same on both.
 - **Going out:** a channel frame for each packet (50 a second). While receiving also link statistics, five a second, with quality 0 when there is no
   link; channel 15 is the quality and 16 the level, as ExpressLRS's receivers have it. **Without a link no channel frames come out**: that is what a flight
   controller's failsafe waits for. A receiver's first frame waits until each switch has been heard once.
+- **USB with nobody reading:** nothing is kept while no computer is connected. When one is, but no program reads the port, some 20 frames wait in the USB
+  controller: a program that opens the port later should throw away what comes in the first 0.1 s.
 - **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least two a second. It begins to send when AUX1 is low. When none comes for half a
-  second it stops sending; it begins again by itself once they are back, with AUX1 low.
+  second it stops sending; it begins again by itself once they are back **and AUX1 has been low**. The same if AUX1 goes high while the chip still starts.
+  The port they come from does not get the channels back: an echo would keep them alive.
 - While receiving, what comes in is not used: there is no telemetry.
 - The Grove port's 5 V is off, and this app leaves it so (Settings > ExtPort). Do not switch it on if what you connect has power of its own.
 - The UART's bits were measured 1 to 2.5 % longer than they should be, which serial receivers allow for.
@@ -67,12 +70,13 @@ CRSF, 8N1, both directions, the same on both.
 | Channels into packets, and out of them, against ExpressLRS 3.6.4's own code, two phrases, "hybrid" and "wide" switches | 99630 of 99630 the same |
 | TRANSMIT from the app, keys pressed by a program, to a real ExpressLRS receiver | each key as it should be; longest gap 41 ms |
 | The app killed while armed and sending | the receiver said "disarmed" 60 ms later; off the air after 0.3 s, Wi-Fi back |
-| Sticks in by serial, on a pseudo terminal, transmitter off | begins only disarmed; stops after 0.5 s of silence |
-| USB serial port on the board, switch at "host" | comes and goes, Ethernet stays |
-| `ctest` | the decoder on made signals, packets, ports, keys |
+| USB serial port with a virtual computer on the board itself (usbip), transmitter off | channels arrive there, sticks from there are used; pulled out and plugged in again: goes on |
+| The same port with the switch at "host" | comes and goes, Ethernet stays |
+| Receive and transmit in turns, also in the middle of a start, transmitter off | each as told, no error |
+| `ctest` | the decoder on made signals, packets, ports, keys; and what must never be sent (armed after a silence or right after a start, old packets, anything after a stop), on a chip that is only memory |
 
 **Not tried yet:** RECEIVE with a radio on the air in this app (the same decoder and chip code got 2384 of 2385 packets in wsdr-pocket); USB with a
-computer at the other end; the UART with anything connected; the keys by hand; a phrase whose chirps are mirrored (every second one) with a real receiver.
+real computer and cable; the UART with anything connected; the keys by hand; a phrase whose chirps are mirrored (every second one) with a real receiver.
 
 ## Building
 
@@ -85,7 +89,7 @@ For the board, cross-built (an arm64 compiler, and a sysroot or multiarch with f
 ```sh
 cmake -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=your-arm64.cmake && cmake --build build-arm64 -j
 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- chip/driver/build.sh KDIR linux/drivers/net/wireless/broadcom/brcm80211
-packaging/package.sh build-arm64 out && scp -r out pi@BOARD:elrs-pocket && ssh pi@BOARD sudo elrs-pocket/install.sh
+packaging/package.sh build-arm64 out && rsync -a --delete out/ pi@BOARD:elrs-pocket/ && ssh pi@BOARD sudo elrs-pocket/install.sh
 ```
 
 The driver has to be built for exactly the kernel that runs, and again after each kernel update; the installer refuses another one's. More about it, and

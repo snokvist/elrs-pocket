@@ -103,18 +103,20 @@ std::vector<Press> Input::poll() {
         ::close(_fd), _fd = -1, _lost = true, _down.reset();
       break;
     }
+    bool lost = false;
     for (ssize_t i = 0; i < n / static_cast<ssize_t>(sizeof ev[0]); i++) {
-      if (ev[i].type == EV_SYN && ev[i].code == SYN_DROPPED) { // events were lost: a key let go of must not stay down
-        uint8_t b[KEY_CNT / 8] = {0};
-        ::ioctl(_fd, EVIOCGKEY(sizeof b), b);
-        for (size_t k = 0; k < KEY_CNT; k++)
-          _down[k] = b[k / 8] >> (k % 8) & 1;
-      }
+      lost |= ev[i].type == EV_SYN && ev[i].code == SYN_DROPPED;
       if (ev[i].type != EV_KEY || ev[i].code >= KEY_CNT)
         continue;
       _down[ev[i].code] = ev[i].value != 0;
       if (ev[i].value)
         out.push_back({ev[i].code, typed(ev[i].code, shift()), ev[i].value == 2});
+    }
+    if (lost) { // events were lost: a key let go of must not stay down. (After those just read: this is how it is now)
+      uint8_t b[KEY_CNT / 8] = {0};
+      ::ioctl(_fd, EVIOCGKEY(sizeof b), b);
+      for (size_t k = 0; k < KEY_CNT; k++)
+        _down[k] = b[k / 8] >> (k % 8) & 1;
     }
   }
   char buf[256];

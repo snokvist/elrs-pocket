@@ -32,6 +32,8 @@ protected:
 
   static double now();
   static std::string find(std::string *ifname);
+  // The same, waiting for it: some time after a run the driver notices that the firmware stands still, and starts the chip anew by itself
+  static std::string find_soon(std::string *ifname);
   static std::array<uint16_t, 48> tune(int mhz); // the registers for a carrier there
   void open();
   void close();

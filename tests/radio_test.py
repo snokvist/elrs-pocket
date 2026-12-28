@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""radio_test.py RADIO: the radio program on a chip that is only memory (fake_chip.cpp), with sticks over pseudo terminals.
+What must never happen: armed on the air without having been disarmed before; old packets; a stop that does not stop."""
+import os
+import pty
+import subprocess
+import sys
+import threading
+import time
+
+FAIL = []
+
+
+def frame(ch):
+    p = sum(c << 11 * i for i, c in enumerate(ch)).to_bytes(22, "little")
+    c = 0
+    for x in b"\x16" + p:
+        c ^= x
+        for _ in range(8):
+            c = (c << 1 ^ 0xD5) & 255 if c & 128 else c << 1
+    return bytes([0xEE, 24, 0x16]) + p + bytes([c])
+
+
+SAFE = frame([992, 992, 172, 992, 191] + [191] * 11)
+ARMED = frame([992, 992, 1500, 992, 1792] + [191] * 11)
+
+
+class Radio:
+    def __init__(self, name, start=0.2, source="usb"):
+        self.name, self.log, self.t0 = name, [], time.monotonic()
+        self.usb, a = pty.openpty()
+        self.uart, b = pty.openpty()
+        for f in (self.usb, self.uart):
+            os.set_blocking(f, False)
+        self.near = a, b
+        self.p = subprocess.Popen([sys.argv[1], "--usb", os.ttyname(a), "--uart", os.ttyname(b)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+                                  env={**os.environ, "START": str(start)})
+        for f, cut in ((self.p.stdout, 0), (self.p.stderr, 1)):
+            threading.Thread(target=self.read, args=(f, cut), daemon=True).start()
+        self.say("phrase one", "uart 420000", "source " + source)
+
+    def read(self, f, cut):
+        for l in f:
+            self.log.append((time.monotonic() - self.t0, l.split()[cut:]))
+
+    def say(self, *lines):
+        for l in lines:
+            self.p.stdin.write(l + "\n")
+
+    def feed(self, what, secs, port=None, echo=False):
+        port = port or self.usb
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            if what:
+                os.write(port, what)
+            time.sleep(0.02)
+            for f in (self.usb, self.uart):
+                try:
+                    b = os.read(f, 65536)
+                    if echo and f == port:
+                        os.write(f, b)
+                except BlockingIOError:
+                    pass
+
+    def now(self):
+        return time.monotonic() - self.t0
+
+    def lines(self, word, since=0):
+        return [(t, l[1:]) for t, l in list(self.log) if l and l[0] == word and t >= since]
+
+    def air(self, since=0):
+        return [(t, int(a[1])) for t, a in self.lines("air", since)]
+
+    def check(self, ok, what):
+        if not ok:
+            FAIL.append(f"{self.name}: {what}")
+
+    def end(self):
+        t = time.monotonic()
+        self.p.stdin.close()
+        self.p.wait(10)
+        time.sleep(0.05)
+        self.check(time.monotonic() - t < 3.5, "slow to end")
+        self.check(not self.lines("stale") and not self.lines("garbage"), "old packets on the air")
+        on = False  # each time on the air begins disarmed
+        first = True
+        for t, l in list(self.log):
+            if l and l[0] == "begin":
+                first = True
+            if l and l[0] == "air":
+                self.check(not (first and l[2] == "1"), "armed from the first packet on")
+                first = False
+
+
+def silence():
+    r = Radio("silence while armed")
+    r.say("mode tx")
+    r.feed(ARMED, 0.6)
+    r.check(not r.lines("begin"), "it began although armed")
+    r.feed(SAFE, 1)
+    r.feed(ARMED, 0.6)
+    r.check(r.air() and r.air()[-1][1] == 1, "not armed when it should be")
+    r.feed(None, 0.9)
+    t = r.now()
+    r.feed(ARMED, 1.5)
+    r.check(not any(a for _, a in r.air(t)), "armed again by itself after a silence")
+    r.feed(SAFE, 1)
+    r.feed(ARMED, 0.5)
+    r.check(r.air()[-1][1] == 1, "does not come back after a silence")
+    r.end()
+
+
+def short_silence():
+    r = Radio("disarmed after a silence")  # comes back disarmed before the chip has ended it: the same run goes on
+    r.say("mode tx")
+    r.feed(SAFE, 1), r.feed(ARMED, 1.5), r.feed(None, 0.8), r.feed(SAFE, 0.3)
+    r.check(len(r.lines("begin")) == 1 and r.air()[-1][0] > r.now() - 0.1, "the run did not go on")
+    r.end()
+
+
+def armed_in_start():
+    r = Radio("armed while the chip starts", start=0.8)
+    r.say("mode rx")
+    time.sleep(1.2)
+    r.say("mode tx")
+    r.feed(SAFE, 0.3), r.feed(ARMED, 2)
+    r.check(r.lines("begin") and not any(a for _, a in r.air()), "armed right after the start")
+    r.end()
+
+
+def echo():
+    r = Radio("its own frames come back", source="uart")
+    r.say("mode tx")
+    r.feed(SAFE, 1, r.uart), r.feed(ARMED, 0.5, r.uart), r.feed(None, 1.8, r.uart, echo=True)
+    r.check(r.air() and r.air()[-1][0] < r.now() - 0.8, "an echo keeps the sticks alive")
+    r.end()
+
+
+def cancelled():
+    r = Radio("stopped during the start", start=0.8)
+    r.say("mode rx")
+    time.sleep(1.2)
+    r.say("mode tx")
+    r.feed(SAFE, 0.4)
+    r.say("mode off")
+    r.feed(SAFE, 1.3)
+    r.check(not r.lines("begin"), "went on the air after it was stopped")
+    r.check([l for _, l in r.lines("state")][-1] == ["off"], "not off")
+    r.end()
+
+
+def stopped():
+    r = Radio("stopped while armed")
+    r.say("mode tx")
+    r.feed(SAFE, 1), r.feed(ARMED, 0.5)
+    r.say("mode off")
+    t = r.now()
+    r.feed(ARMED, 0.8)
+    a = r.air(t + 0.08)
+    r.check(8 <= len(a) <= 16 and not any(x for _, x in a) and a[-1][0] < t + 0.5, f"not disarmed and gone: {len(a)} packets")
+    r.end()
+
+
+def in_turns():
+    r = Radio("receive and transmit in turns")
+    for _ in range(2):
+        r.say("mode rx")
+        r.feed(None, 0.5)
+        r.say("mode tx")
+        r.feed(SAFE, 1)
+    r.check(len(r.lines("listen")) == 2 and len(r.lines("begin")) == 2 and not r.lines("error"), "does not change over")
+    r.end()
+
+
+def new_phrase():
+    r = Radio("a new phrase")
+    r.say("mode rx")
+    time.sleep(0.6)
+    r.say("mode off", "phrase two", "mode rx")
+    time.sleep(0.8)
+    r.check(len(r.lines("listen")) == 2, "goes on with the old phrase")
+    r.end()
+
+
+tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, in_turns, new_phrase]
+threads = [threading.Thread(target=f) for f in tests]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print("\n".join(FAIL) or "ok")
+sys.exit(bool(FAIL))

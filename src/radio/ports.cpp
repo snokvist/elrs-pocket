@@ -56,7 +56,14 @@ bool SerialPort::send(const crsf::Frame &f) {
 bool SerialPort::read(crsf::Channels &c) {
   uint8_t b[512];
   bool any = false;
-  for (ssize_t n; _fd >= 0 && (n = ::read(_fd, b, sizeof b)) != 0;) {
+  int waiting;
+  while (_fd >= 0) {
+    const ssize_t n = ::read(_fd, b, sizeof b);
+    if (n == 0) { // nothing there; or it was unplugged, which only shows in that nothing else works any more
+      if (::ioctl(_fd, TIOCOUTQ, &waiting) != 0)
+        _error = std::strerror(errno), shut();
+      break;
+    }
     if (n < 0) {
       if (errno != EAGAIN && errno != EINTR)
         _error = std::strerror(errno), shut();
@@ -67,11 +74,40 @@ bool SerialPort::read(crsf::Channels &c) {
   return any;
 }
 
+namespace {
+const char kGadget[] = "/sys/kernel/config/usb_gadget/elrs-pocket/UDC"; // packaging/usb-serial.sh makes it
+bool configured() { // has a computer taken it? The controller knows
+  bool yes = false;
+  if (DIR *d = ::opendir("/sys/class/udc")) {
+    while (const dirent *e = ::readdir(d)) {
+      std::string s;
+      if (e->d_name[0] != '.')
+        yes |= std::getline(std::ifstream(std::string("/sys/class/udc/") + e->d_name + "/state"), s) && s == "configured";
+    }
+    ::closedir(d);
+  }
+  return yes;
+}
+} // namespace
+
 void Ports::keep_open() { // (with the lock) again every second, if it does not open
   const double t = now_s();
+  if (!_path[Usb].empty() && t - _looked > 0.1) {
+    _looked = t;
+    // Open only while a computer is there: what is written before would wait for it, and old sticks are worse than none
+    const bool host = _path[Usb].rfind("/dev/ttyGS", 0) != 0 || configured();
+    if (host != _host)
+      _port[Usb].shut(), _at[Usb] = _tried[Usb] = -1e9;
+    _host = host;
+  }
   for (int w : {Usb, Uart})
-    if (!_port[w].is_open() && !_path[w].empty() && (w == Usb || _uart_on) && t - _tried[w] > 1)
+    if (!_port[w].is_open() && !_path[w].empty() && (w == Usb ? _host : _uart_on) && t - _tried[w] > 1)
       _tried[w] = t, _port[w].open(_path[w], _baud);
+}
+
+void Ports::end() {
+  if (_path[Usb].rfind("/dev/ttyGS", 0) == 0)
+    std::ofstream(kGadget) << "\n" << std::flush; // (without the lock: this has to work at any time)
 }
 
 void Ports::uart(bool on, int baud) {
@@ -81,10 +117,11 @@ void Ports::uart(bool on, int baud) {
   _uart_on = on, _baud = baud;
 }
 
-void Ports::send(const crsf::Frame &f) {
+void Ports::send(const crsf::Frame &f, int but) {
   std::lock_guard<std::mutex> l(_m);
-  for (auto &p : _port)
-    p.send(f);
+  for (int w : {Usb, Uart})
+    if (w != but)
+      _port[w].send(f);
 }
 
 void Ports::poll() {
@@ -105,18 +142,7 @@ bool Ports::newest(Which w, double max_age, crsf::Channels &c) {
 
 std::string Ports::status() {
   std::lock_guard<std::mutex> l(_m);
-  const char *usb = "none";
-  if (_port[Usb].is_open()) { // is a computer at the other end? The controller knows
-    usb = "idle";
-    if (DIR *d = ::opendir("/sys/class/udc")) {
-      while (const dirent *e = ::readdir(d)) {
-        std::string s;
-        if (e->d_name[0] != '.' && std::getline(std::ifstream(std::string("/sys/class/udc/") + e->d_name + "/state"), s) && s == "configured")
-          usb = "ready";
-      }
-      ::closedir(d);
-    }
-  }
+  const char *usb = _path[Usb].empty() ? "none" : _port[Usb].is_open() ? "ready" : "idle";
   const char *uart = !_uart_on ? "off" : _port[Uart].is_open() ? "ready" : "failed";
   const double t = now_s();
   return std::string("ports ") + usb + (t - _at[Usb] < 0.5 ? " 1 " : " 0 ") + uart + (t - _at[Uart] < 0.5 ? " 1" : " 0");

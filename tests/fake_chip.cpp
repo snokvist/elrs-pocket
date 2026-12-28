@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// A chip that is only memory, in place of cyw43_chip.cpp and cyw43.cpp: the sender (chip/cyw43_tx.cpp) and the radio program run on it
+// as they are. It goes through its slots as chip/tx/tx.c does, and says on stderr what would go on the air: "air SLOT AUX1 THROTTLE",
+// "sync SLOT", "stale SLOT" (not the packet of this slot), "begin", "end". START: seconds a start takes.
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+
+#include "cyw43.h"
+#include "elrs.h"
+
+namespace {
+std::mutex g_m;
+std::map<uint32_t, uint32_t> g_mem;
+std::thread g_cpu;
+bool g_used = false;
+constexpr uint32_t kCtl = 0x25000, kPkt = 0x32000, kMbox = 0x27800;
+double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+void nap(double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); }
+uint32_t mem(uint32_t a) { std::lock_guard<std::mutex> l(g_m); return g_mem[a]; }
+void set(uint32_t a, uint32_t v) { std::lock_guard<std::mutex> l(g_m); g_mem[a] = v; }
+#define SAY(...) (std::fprintf(stderr, "%.3f ", now_s()), std::fprintf(stderr, __VA_ARGS__))
+
+void send(uint32_t k) {
+  using namespace studio::elrs;
+  const uint32_t p = kPkt + 256 * (k & 63), n = mem(p + 4);
+  if (n > 60)
+    return;
+  const Mode &m = *mode_for(50);
+  std::vector<int> sy;
+  for (uint32_t i = n - static_cast<uint32_t>(m.payload_syms); i < n; i++)
+    sy.push_back(static_cast<int>((mem(p + 16 + 4 * i) & 0xffff) >> (16 - m.sf)));
+  uint8_t b[kBytes];
+  if (!bytes_from_symbols(sy.data(), m, b))
+    return void(SAY("garbage %u\n", k));
+  if (packet_type(b) == kSync)
+    return void(SAY("%s %u\n", b[2] == (k & 255) ? "sync" : "stale", k));
+  int s[4];
+  sticks_of(b, s);
+  if ((b[6] >> 3 & 7) != static_cast<int>(k % 7))
+    SAY("stale %u\n", k);
+  SAY("air %u %d %d\n", k, b[6] >> 7, s[2]);
+}
+
+void cpu() {
+  SAY("begin\n");
+  double t = now_s() + 0.003;
+  int none = 0;
+  uint32_t k = 0;
+  for (; !mem(kCtl + 4 * 31); k++, t += 0.02) {
+    if (static_cast<int>(mem(kCtl + 4 * 29) - k) <= 0) {
+      set(kCtl + 4 * 32, mem(kCtl + 4 * 32) + 1), set(kCtl + 4 * 33, k + 1);
+      if (++none > 50) {
+        set(kCtl + 4 * 7, 0x400);
+        break;
+      }
+      while (now_s() < t + 0.0185 && !mem(kCtl + 4 * 31))
+        nap(2e-4);
+      continue;
+    }
+    none = 0;
+    send(k);
+    while (now_s() < t + 0.012)
+      nap(2e-4);
+    set(kCtl + 4 * 8, k + 1), set(kCtl + 4 * 33, k + 1);
+    while (now_s() < t + 0.0185)
+      nap(2e-4);
+  }
+  if (!mem(kCtl + 4 * 7))
+    set(kCtl + 4 * 7, 4);
+  SAY("end\n");
+  set(kMbox + 28, 1);
+}
+} // namespace
+
+namespace wsdr {
+Cyw43Chip::~Cyw43Chip() { close(); }
+double Cyw43Chip::now() { return now_s(); }
+std::string Cyw43Chip::find(std::string *) { return "here"; }
+std::string Cyw43Chip::find_soon(std::string *) { return "here"; }
+std::array<uint16_t, 48> Cyw43Chip::tune(int) { return {}; }
+void Cyw43Chip::open() { _ops = 1; }
+void Cyw43Chip::close() { _ops = -1; }
+void Cyw43Chip::poke() {
+  if (mem(kIoctlAt) == kIoctl || g_used)
+    return;
+  g_used = true;
+  g_cpu = std::thread(cpu);
+}
+void Cyw43Chip::reset() {
+  if (g_cpu.joinable())
+    set(kCtl + 4 * 31, 1), g_cpu.join();
+  const char *s = std::getenv("START");
+  nap(s ? std::atof(s) : 0.2);
+  std::lock_guard<std::mutex> l(g_m);
+  g_mem.clear(), g_mem[kIoctlAt] = kIoctl, g_used = false;
+}
+void Cyw43Chip::ops(const std::vector<Op> &o, uint32_t *r, size_t) {
+  std::lock_guard<std::mutex> l(g_m);
+  for (const Op &x : o)
+    if (x.op == kRead32)
+      *r++ = g_mem[x.addr];
+    else
+      g_mem[x.addr] = x.val;
+}
+uint32_t Cyw43Chip::get(uint32_t a) { return a == kIoctlAt && !mem(a) ? (0x27000u | 1) : mem(a); }
+void Cyw43Chip::put(uint32_t a, const void *d, size_t n) {
+  std::lock_guard<std::mutex> l(g_m);
+  for (size_t i = 0; i < n; i += 4) {
+    uint32_t v = 0;
+    std::memcpy(&v, static_cast<const char *>(d) + i, std::min<size_t>(4, n - i)), g_mem[a + static_cast<uint32_t>(i)] = v;
+  }
+}
+
+Cyw43Rx::~Cyw43Rx() { stop(); }
+void Cyw43Rx::start(const Cyw43Config &) { reset(), SAY("listen\n"), _running = true; }
+size_t Cyw43Rx::read(int8_t *b, size_t n) { return nap(static_cast<double>(n) / 1e7), std::memset(b, 0, n), n; }
+void Cyw43Rx::stop() {
+  if (_running)
+    SAY("deaf\n"), g_used = true, set(kIoctlAt, 0xdeadbeef); // (whatever a run leaves there)
+  _running = false;
+}
+bool Cyw43Rx::hop_at(uint64_t, int) { return true; }
+void Cyw43Rx::hop_now(int) {}
+void Cyw43Rx::set_gain(int) {}
+} // namespace wsdr

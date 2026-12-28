@@ -117,9 +117,16 @@ std::string Cyw43Chip::find(std::string *ifname) {
   return dir;
 }
 
+std::string Cyw43Chip::find_soon(std::string *ifname) {
+  std::string d;
+  for (const double t = now_s(); (d = find(ifname)).empty() && now_s() - t < 5;)
+    sleep_ms(50);
+  return d;
+}
+
 void Cyw43Chip::open() {
   close();
-  _dir = find(&_if);
+  _dir = find_soon(&_if);
   if (_dir.empty())
     throw std::runtime_error("no CYW43439 with the app's driver (sdr-up.sh; this needs root)");
   _ops = ::open((_dir + "/wsdr_ops").c_str(), O_RDWR | O_CLOEXEC);
@@ -157,7 +164,7 @@ void Cyw43Chip::put(uint32_t addr, const void *data, size_t bytes) {
 
 // The driver loads the chip's firmware anew; its debugfs directory gets another name
 void Cyw43Chip::reset() {
-  const std::string old = find(nullptr);
+  const std::string old = find_soon(nullptr);
   if (old.empty())
     throw std::runtime_error("the chip is gone: leave the app and start it again");
   close();

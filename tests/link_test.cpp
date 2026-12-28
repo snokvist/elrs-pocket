@@ -134,7 +134,7 @@ static void test_ports() {
   CHECK(!ports.newest(Ports::Uart, 0.05, c));
   std::this_thread::sleep_for(std::chrono::milliseconds(500));
   ::close(near), ::close(far); // unplugged: no crash, and it says so
-  ports.send(f), ports.poll();
+  ports.poll(), ports.poll(); // (nothing has been sent: that alone must be enough)
   CHECK(ports.status() == "ports none 0 failed 0");
 }
 

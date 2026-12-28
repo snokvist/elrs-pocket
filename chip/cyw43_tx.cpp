@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "cyw43_tx.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
@@ -17,6 +18,8 @@ constexpr uint32_t kMacReset = 0x18101800; // bit 0: the MAC is in reset, which 
 constexpr double kMhz = 163.2;
 // What cancels the carrier's rest and the image best on the one board measured; the same all over the band
 constexpr int kCarrierI = -8, kCarrierQ = 70, kIqA = 14, kIqB = 6;
+// A packet that the chip leaves out: more symbols than there are
+constexpr uint32_t kNone[4] = {0, 99, 0, 0};
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 } // namespace
 
@@ -28,7 +31,7 @@ Cyw43Tx::~Cyw43Tx() {
   }
 }
 
-void Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<uint32_t> &first) {
+bool Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<uint32_t> &first) {
   if (c.los_mhz.empty() || c.los_mhz.size() > 80 || c.tones.size() != 8192 || c.picks.size() != 4992 || first.empty() || first.size() % kWords || first.size() > kRing * kWords ||
       (c.stages != 1 && c.stages != 2 && c.stages != 4 && c.stages != 8))
     throw std::runtime_error("Cyw43TxConfig: not a transmitter's");
@@ -37,17 +40,28 @@ void Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<uint32_t> &first) 
       throw std::runtime_error("Cyw43TxConfig: a frequency outside 2398 to 2480 MHz");
   if (_running)
     stop();
-  open();
   for (int n = 0;; n++) {
-    const uint32_t p = get(kIoctlAt);
-    // (the MAC can fall asleep between this look and the start: then the start fails, and it is tried anew)
-    if (p == kIoctl && !(get(kMacReset) & 1) && begin(c, first))
-      return;
-    if (n == 3)
-      throw std::runtime_error(p == kIoctl ? "the program on the chip does not start" : "another firmware than 7.95.75 is loaded");
-    reset(), open();
-    for (const double t = now(); (get(kMacReset) & 1) && now() - t < 1.5;)
-      sleep_ms(50);
+    try {
+      if (_ops < 0)
+        open();
+      const uint32_t p = get(kIoctlAt);
+      if (c.go_on && !c.go_on())
+        return false;
+      // (the MAC can fall asleep between this look and the start: then the start fails, and it is tried anew)
+      if (p == kIoctl && !(get(kMacReset) & 1) && begin(c, first))
+        return true;
+      if (c.go_on && !c.go_on())
+        return false;
+      if (n == 3)
+        throw std::runtime_error(p == kIoctl ? "the program on the chip does not start" : "another firmware than 7.95.75 is loaded"); // (anything can be there after a run)
+      reset(), open();
+      for (const double t = now(); (get(kMacReset) & 1) && now() - t < 1.5;)
+        sleep_ms(50);
+    } catch (const std::exception &) { // (the chip can go away in the middle of it: cyw43_chip.h)
+      _running = false, close();
+      if (n == 3)
+        throw;
+    }
   }
 }
 
@@ -74,9 +88,13 @@ bool Cyw43Tx::begin(const Cyw43TxConfig &c, const std::vector<uint32_t> &first) 
   ctl[25] = 1u << 31 | (kCarrierI & 255) << 8 | (kCarrierQ & 255);
   ctl[26] = 1u << 31 | (kIqA & 1023) | (kIqB & 1023) << 16;
   ctl[29] = static_cast<uint32_t>(first.size() / kWords);
+  for (uint32_t k = static_cast<uint32_t>(first.size() / kWords); k < kRing; k++)
+    put(kPkt + 4 * kWords * k, kNone, sizeof kNone);
   put(kPkt, first.data(), 4 * first.size());
   put(kCtl, ctl, sizeof ctl);
-  _running = true;
+  if (c.go_on && !c.go_on())
+    return false;
+  _running = true, _count = ctl[29];
   ops({{kWrite32, kIoctlAt, kHook | 1}, {kWrite32, kMbox + 4, kCode | 1}, {kWrite32, kMbox, kMagic}});
   poke();
   for (double t = now(), asked = t; !get(kCtl + 4 * 33) && !get(kMbox + 28); sleep_ms(2)) {
@@ -98,8 +116,11 @@ Cyw43Tx::Status Cyw43Tx::status() {
 }
 
 void Cyw43Tx::packet(unsigned k, const uint32_t *words) {
+  // The count covers the numbers left out as well, and their places still hold the packets of 64 slots ago
+  for (unsigned i = k - std::min(k - std::min(k, _count), static_cast<unsigned>(kRing - 1)); i < k; i++)
+    put(kPkt + 4 * kWords * (i % kRing), kNone, sizeof kNone);
   put(kPkt + 4 * kWords * (k % kRing), words, 4 * kWords);
-  ops({{kWrite32, kCtl + 4 * 29, k + 1}});
+  ops({{kWrite32, kCtl + 4 * 29, _count = k + 1}});
 }
 
 Cyw43Tx::Report Cyw43Tx::stop() {

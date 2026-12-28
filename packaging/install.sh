@@ -6,6 +6,8 @@
 set -eu
 cd "$(dirname "$0")"
 A=/usr/share/APPLaunch L=/usr/local/lib/elrs-pocket
+exec 9> /run/elrs-pocket.lock
+flock -w 10 9 || { echo "the app is running: leave it first"; exit 1; } # (it needs its scripts to give the Wi-Fi back)
 if [ "${1:-}" = "--remove" ]; then
 	rm -f $A/bin/elrs-pocket $A/applications/elrs-pocket.desktop $A/share/images/elrs-pocket.png /etc/sudoers.d/elrs-pocket
 	rm -rf $L

@@ -31,9 +31,11 @@ public:
   enum Which { Usb = 0, Uart = 1 };
   Ports(std::string usb, std::string uart) : _path{std::move(usb), std::move(uart)} {}
   void uart(bool on, int baud);
-  void send(const crsf::Frame &f); // to both
+  void send(const crsf::Frame &f, int but = -1); // to both; but: not to this one
   void poll();                     // both inputs; call it every few ms
   bool newest(Which w, double max_age, crsf::Channels &c); // false: nothing within max_age seconds
+  // Call it before the program ends. Closing the USB port waits up to 15 s for what the computer has not read, unless there is no USB any more
+  void end();
   std::string status(); // "ports USB USB_IN UART UART_IN": none | off | idle (no computer) | ready | failed, and 1 if channels come in
 
 private:
@@ -43,6 +45,8 @@ private:
   crsf::Channels _in[2] = {};
   double _at[2] = {-1e9, -1e9}, _tried[2] = {-1e9, -1e9};
   bool _uart_on = false;
+  double _looked = -1e9;
+  bool _host = false; // a computer is at the other end of the USB port
   int _baud = 420000;
   void keep_open();
 };
