@@ -785,6 +785,8 @@ static void test_heard() {
   key(KEY_P), key(KEY_T, 'u'), key(KEY_ENTER); // another one: none, and the old link's model is not taken for its
   CHECK(!kept() && told("\nmode off\nphrase u\nmodels none\nmode rx\n"));
   key(KEY_A);
+  CHECK(!kept());
+  heard("state other", 0.8), key(KEY_A); // (said of the old link, just before the orders came)
   CHECK(!kept() && heard("state searching", 0.8).empty());
   key(KEY_A); // (no link: no model)
   CHECK(!kept());

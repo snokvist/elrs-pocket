@@ -166,6 +166,7 @@ void App::typing(const Press &p) {
     save();
     _radio.tell("mode off"), _radio.tell("phrase " + _set.phrase), _radio.tell(_set.models_line());
     _ear = {}; // (the old link is not lost, and the next one not recovered)
+    _radio.model = -1; // (nor is its model to be accepted for this phrase, whatever is still said of it)
     if (_radio.state == "locked" || _radio.state == "other")
       _radio.state = "off", _radio.sticks = false;
     go(_page);

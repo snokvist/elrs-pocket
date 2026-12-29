@@ -254,6 +254,20 @@ def all_near(c, want):
     return all(b is None or abs(a - b) < 9 for a, b in zip(c, want))
 
 
+def models_new_phrase():
+    # another phrase, and no model accepted for it: nothing more is said of the old link, or its model could be accepted for the new one
+    r = Radio("another phrase while linked to a model", start=1, HEAR="500 0 6", MODELS="5")
+    r.say("source keys", "models 5", "mode rx")
+    r.feed(None, 3)
+    r.check(["locked"] in [a for _, a in r.lines("state")], "no link")
+    n = len(r.log)
+    r.say("mode off", "phrase two", "models none", "mode rx")
+    r.feed(None, 1.5)
+    said = [l for _, l in r.log[n:] if l and (l[0] == "model" or l == ["state", "other"] or l == ["state", "locked"])]
+    r.check(not said, f"said of the old link: {said}")
+    r.end()
+
+
 def models(name, hear, models, wanted, secs, state, least, later=None, only=None):
     # the radio's Model Match: which models' channels are handed on. Model 5's say armed, the others' do not. state: what the app is told, one after another.
     # only: the channels from the fifth on that there may be, whole: nothing of one model in another's
@@ -704,7 +718,7 @@ tests += [lambda a=a: hears(*a) for a in (
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
 OTHER, OURS = ["model 5", "state other"], ["model none", "state locked"]
-tests += [lambda a=a: models(*a) for a in (
+tests += [models_new_phrase] + [lambda a=a: models(*a) for a in (
     ("another model", "500 0 2.5", "5", "none", 4, OTHER, 0), ("another model, 333 Hz", "333 8 2.5", "5", "3 62", 4, OTHER, 0),
     ("the model that is wanted", "500 0 2.5", "5", "3 5", 4, ["model 5", "state locked"], 700), ("Model Match off", "500 0 2.5", "-1", "3", 4, OURS, 700),
     ("another model meanwhile", "500 0 1.5, 500 0 1.5, 500 0 1.5", "-1 5 -1", "none", 6, OURS + OTHER + OURS, 700),

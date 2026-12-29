@@ -233,6 +233,8 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   Follower::Slot last;
   while (on(Doing::Rx, turn)) {
     const auto b = reader.next();
+    if (!on(Doing::Rx, turn)) // (told to stop while it waited: with another phrase's models it would say "other" of the old link)
+      break;
     x.resize(b.size() / 2);
     for (size_t i = 0; i < x.size(); i++)
       x[i] = {static_cast<float>(b[2 * i]) / 128, static_cast<float>(b[2 * i + 1]) / 128};
