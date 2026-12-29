@@ -42,6 +42,7 @@
 #include <vector>
 
 #include <poll.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
@@ -177,8 +178,6 @@ public:
     try {
       while (!_stop) {
         const size_t n = rx.read(room.data(), room.size());
-        if (const double t = now_s(); true)
-          _longest = std::max<double>(_longest, _at ? t - _at : 0), _at = t;
         std::lock_guard<std::mutex> l(_m);
         if (_held > 20000000) // (2 s)
           throw std::runtime_error("this CPU does not keep up");
@@ -187,13 +186,11 @@ public:
         _held += n, _cv.notify_one();
       }
     } catch (const std::exception &e) {
-      std::fprintf(stderr, "%.1f ms after the last read, the longest before it %.1f\n", 1e3 * (now_s() - _at), 1e3 * _longest);
       std::lock_guard<std::mutex> l(_m);
       _error = e.what(), _cv.notify_one();
     }
   }) {}
   ~Reader() { _stop = true, _t.join(); }
-  double longest() { return _longest.exchange(0); } // s from one read's end to the next's, since asked last
   std::vector<int8_t> next() { // empty: nothing for 0.2 s
     std::unique_lock<std::mutex> l(_m);
     _cv.wait_for(l, std::chrono::milliseconds(200), [this] { return !_q.empty() || !_error.empty(); });
@@ -213,8 +210,6 @@ private:
   std::deque<std::vector<int8_t>> _q;
   size_t _held = 0;
   std::string _error;
-  double _at = 0; // _t's
-  std::atomic<double> _longest{0};
   std::atomic<bool> _stop{false};
   std::thread _t; // (last: it uses the others)
 };
@@ -444,9 +439,6 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
                   st.tlm_ratio, st.clock_ppm, gain.step, dbm(), static_cast<double>(last.cfo_hz) / 1e3, last.channel);
       if (answering && state == "locked")
         answering->say();
-      if (static const bool times = std::getenv("ELRS_TIMES"); times)
-        if (const double g = reader.longest(); g > 4e-3)
-          std::fprintf(stderr, "samples: %.1f ms from one read to the next\n", 1e3 * g);
       told = t;
     }
   }
