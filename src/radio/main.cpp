@@ -306,7 +306,7 @@ public:
     int gain = 14;
     unsigned read = 0, of = 0;
   };
-  Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m, int ratio, Pieces &pieces) : _lost(std::max(0.512, 5 * ratio * 1e-6 * m.slot_us) + 0.02), _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _pieces(pieces), _turned(pieces.turned()), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
+  Answers(wsdr::Cyw43Tx &tx, const Uid &uid, const Mode &m, int ratio, Pieces &pieces) : _lost(std::max(0.512, 5 * ratio * 1e-6 * m.slot_us) + 0.02), _bytes(tx.listen_bytes()), _m(m), _seed(link_seed(uid)), _seed16(static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)), _way(uid[5] & 1 ? Demod::Way::Usual : Demod::Way::Mirrored), _pieces(pieces), _turned(pieces.turned()), _take([this, &tx] { take(tx); }), _work([this] { work(); }) {}
   ~Answers() { stop(); }
   void stop() { // what it has read by then next() still gives: the receiver has been told that it is here
     {
@@ -342,6 +342,7 @@ private:
   const size_t _bytes;
   const Mode &_m;
   const uint16_t _seed, _seed16;
+  const Demod::Way _way;
   Pieces &_pieces; // work()'s
   std::atomic<bool> _turned, _stop{false}, _some{false}; // _some: _frames has some
   std::mutex _mx;
@@ -384,7 +385,9 @@ private:
     uint8_t y[kFullBytes] = {0};
     int fixed = 0;
     const bool full = _m.bytes == kFullBytes;
-    if (!demod.run(x.data(), x.size(), 0.4e6, syms, &info, static_cast<size_t>((0.5e-3 + (_m.preamble + 4.25) * _m.symbol_s()) * kFs)) || !bytes_from_symbols(syms.data(), _m, y, &fixed))
+    // (the way its chirps run is told: with a mirrored link the decoder, left to find out, now and then takes them for the other kind and gives up)
+    demod.open(x.size(), 0.4e6, static_cast<size_t>((0.5e-3 + (_m.preamble + 4.25) * _m.symbol_s()) * kFs), _way);
+    if (demod.go_on(x.data(), x.size(), syms, &info) != Demod::Step::Read || !bytes_from_symbols(syms.data(), _m, y, &fixed))
       return false;
     if (full ? crc16(y, 11, _seed16) != (y[11] | y[12] << 8) : seed_of(y) != _seed)
       return false;
