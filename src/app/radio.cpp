@@ -83,7 +83,7 @@ void RadioClient::take(const std::string &l) {
   } else if (l.rfind("answering ", 0) == 0) {
     unsigned sent = 0;
     if (std::sscanf(s, "answering %u", &sent) == 1)
-      answering.on = sent != answering.sent && link.tlm, answering.sent = sent, answering.at = now_s();
+      answering.on = sent != answering.sent && link.tlm, answering.sent = sent, answering.at = now_s(), answering.why = nullptr;
     else
       answering.on = false, answering.why = l == "answering hot" ? "chip too hot" : "chip failed";
   } else if (l.rfind("tx ", 0) == 0) {

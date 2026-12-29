@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <sys/types.h>
 #include <vector>
@@ -38,6 +39,7 @@ protected:
   static constexpr uint32_t stages_word(int stages) { return (((1u << stages) - 1) << 8 | 0x0F) << 16 | 0x7F18; } // of the amplifier's eight
   std::string _dir; // the driver's debugfs directory
   std::string _if;  // the network interface
+  std::mutex _one; // at a time: what an answer to ops() says is the last request's
   int _ops = -1;
 
   int open_ring(uint32_t at, uint32_t bytes, uint32_t written); // samples to read(): a ring in the chip's memory, and the word that says how many bytes went into it

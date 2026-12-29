@@ -31,7 +31,7 @@ struct control {
 	volatile u32 carrier, iq, seq_bytes, turn;	/* turn: so many words before an answer it turns to it */
 	volatile u32 hot, temp, temp_most, wrong;	/* degrees C; words that did not arrive as they were */
 	volatile u32 to_ready, to_back, spare, state;	/* cycles, the most: from the last sample until all is ready to send, and from the packet's end to the next
-							 * sample; the least that were left before it; 0x200 + n: a packet did not end as it should: no more of them */
+							 * sample; the least that were left before it; 0x200 + n: a packet did not end as it should, 0x300: the MAC did not stop: no more of them */
 };
 struct hop { volatile u32 word, freq; };
 struct done { volatile u32 word, info; };	/* info: cycles | calibration code << 16 */
@@ -169,6 +169,19 @@ static void amplifier(u32 stages, u32 digital)	/* stages: PHY 0x4b5 | 0x4fb << 1
 	table(0, 0x63, &digital, 1, 16); table(0, 0x73, &digital, 1, 16); table(0x15, 0, &silence, 1, 32);
 }
 
+/* Dry: the player runs, for what it leaves behind (STEADY), without the transmitter: neither the ROM's list for sending nor PHY 0x547, and the amplifier's
+ * stages are off */
+static u32 quiet_on(void)
+{
+	phy_m(0x9a5, 2, 0); phy_m(0x49c, 1, 1); phy_m(0x440, 1, 0); phy_m(0x6da, 0x8088, 0x8088);
+	u32 was = R16(0x492) & ~0x1832; R16(0x492) = 0; return was | 0x802;
+}
+
+/* After one start of the player in five the samples slip, until it has run again: one of the 40 a us is lost or doubled every 1.25 us, and no packet can be
+ * read. Found by the samples' rate with the oscillator at 2448 MHz, where all slips go one way: 1 or 2 % wrong. With this bit of PHY 0x9a5, set once the
+ * samples come, the rate was right whatever the player had left (MEASURED, as is all of this; what the bit is called nobody says). Off to send */
+#define STEADY 0x80
+
 static u16 sends[9];	/* `kept`, as sending has them */
 static u32 freq, warm;
 #define UNTIL(c) ((int)(t0 - (c) - CYC))
@@ -181,7 +194,8 @@ static void answer(const struct answer *a, u32 t0)
 	u32 i, t, locked;
 
 	i = (REPORT - rd) & 0xffff;
-	gone = t = CYC - CYCLES(i); blocks = 0;		/* (what the PSM has begun of a block is given up: < 26 us) */
+	gone = t = CYC - CYCLES(i) - 600; blocks = 0;	/* (what the PSM has begun of a block is given up: < 26 us. It says 4 us late how far it is: MEASURED) */
+	phy_m(0x9a5, STEADY, 0);
 	rest();
 	no_capture();
 	for (i = 0; i < 9; i++) phy_w(kept[i], sends[i]);
@@ -202,7 +216,7 @@ static void answer(const struct answer *a, u32 t0)
 		if (i < b->spare) b->spare = i;
 		WDOG = WATCH;
 		while (UNTIL(LEAD) > 0) silence();
-		i = b->dry ? 0 : play_on();
+		i = b->dry ? quiet_on() : play_on();
 		MEM_ADDR = 1 << 24 | 1 << 16 | 3; (void)MEM_ADDR; MEM_DATA = i;
 		while (UNTIL(0) > 0);
 		MEM_ADDR = 1 << 16 | 1; (void)MEM_ADDR; R16(0x164) = b->delay;
@@ -237,6 +251,7 @@ static void answer(const struct answer *a, u32 t0)
 	silence();
 	rd = 0;
 	run();
+	phy_m(0x9a5, STEADY, STEADY);
 	t = CYC - t; if (t > b->to_back) b->to_back = t;
 }
 
@@ -251,6 +266,8 @@ __attribute__((section(".text.entry"))) int entry(void)
 		R32(0x120) &= ~1u;
 		for (i = 0; i < 200 && !(R32(0x128) & 1); i++)
 			udelay(50);
+		if (i == 200)
+			b->state = 0x300;		/* it does not stop: then nothing is sent */
 	}
 	guard = guard_on();
 	small = b->answers;
@@ -281,6 +298,8 @@ __attribute__((section(".text.entry"))) int entry(void)
 		R16(0x492) &= ~0x32;
 		b->wrong = tones_in();
 		picks_in();
+		if (b->dry)
+			b->stages = b->digital = 0;
 		amplifier(b->stages, b->digital);
 		fixes(b->carrier, b->iq);
 		phy_m(0x9a5, 2, 0);		/* else the samples come at 5.1 MS/s */

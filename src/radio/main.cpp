@@ -14,7 +14,7 @@
 //   out, lines: "state off|searching|locked|other|waiting|starting|sending"   other: the link is there, but for a model that is not among "models"
 //               "model N|none"   before "state locked" and "other", and when it changes: the radio's, by its Model Match (none: it is off)
 //               "link RATE QUALITY READ SENT TLM CLOCK_PPM GAIN DBM CFO_KHZ CHANNEL"   twice a second while locked
-//               "answering SENT LEFT TEMP"   twice a second while it answers the radio; LEFT: left out (they came too late); "answering hot|failed": no more
+//               "answering SENT LEFT TEMP"   twice a second while it answers the radio; LEFT: left out (they came too late, or the oscillator was not in tune); "answering hot": none until it has cooled down; "answering failed": no more
 //               "ch CH1 .. CH12"   25 a second: the channels (CRSF's numbers) that came in, or go out
 //               "tx SECONDS EMPTY TEMP"   twice a second; "done SLOTS SENT EMPTY LATE TEMP_MOST NEWEST" after each time on the air
 //               "back QUALITY DBM SNR DOWN_QUALITY DOWN_DBM GAIN READ OF MODEL" 4 a second while the receiver's answers come in (the first three are
@@ -23,6 +23,7 @@
 //               "ports ..." (ports.h), "error TEXT" (the mode is off then)
 // The channels also go out of both serial ports as CRSF: at once, and only as long as packets come in, for a model they may be from.
 // Everything between a serial port and the air runs before all other programs, and waits for nothing but the packet's own time.
+#include <malloc.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -31,6 +32,7 @@
 #include <csignal>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -93,6 +95,7 @@ void as_others() {
 }
 void no_waiting() { // no memory that has to be fetched first, and no CPU that has to wake up from deep sleep
   ::mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT);
+  ::mallopt(M_TRIM_THRESHOLD, 1 << 28), ::mallopt(M_MMAP_THRESHOLD, 1 << 25); // what is freed stays ours: to get it anew can take milliseconds
   static const int fd = ::open("/dev/cpu_dma_latency", O_WRONLY | O_CLOEXEC); // (as long as it is open)
   const int32_t us = 0;
   if (fd >= 0 && ::write(fd, &us, sizeof us) < 0)
@@ -170,21 +173,27 @@ class Reader {
 public:
   explicit Reader(wsdr::Cyw43Rx &rx) : _t([this, &rx] {
     before_others(kSamples);
+    std::vector<int8_t> room(32768); // the driver waits for 8192, 0.8 ms, and gives more only once behind: each read takes nearly as long, so nothing else catches up
     try {
       while (!_stop) {
-        std::vector<int8_t> b(8192); // (0.8 ms: the driver waits for no less)
-        b.resize(rx.read(b.data(), b.size()));
+        const size_t n = rx.read(room.data(), room.size());
+        if (const double t = now_s(); true)
+          _longest = std::max<double>(_longest, _at ? t - _at : 0), _at = t;
         std::lock_guard<std::mutex> l(_m);
         if (_held > 20000000) // (2 s)
           throw std::runtime_error("this CPU does not keep up");
-        _held += b.size(), _q.push_back(std::move(b)), _cv.notify_one();
+        for (size_t i = 0; i < n; i += 8192) // (the follower gets no more at once than it always has)
+          _q.emplace_back(room.begin() + static_cast<long>(i), room.begin() + static_cast<long>(std::min(n, i + 8192)));
+        _held += n, _cv.notify_one();
       }
     } catch (const std::exception &e) {
+      std::fprintf(stderr, "%.1f ms after the last read, the longest before it %.1f\n", 1e3 * (now_s() - _at), 1e3 * _longest);
       std::lock_guard<std::mutex> l(_m);
       _error = e.what(), _cv.notify_one();
     }
   }) {}
   ~Reader() { _stop = true, _t.join(); }
+  double longest() { return _longest.exchange(0); } // s from one read's end to the next's, since asked last
   std::vector<int8_t> next() { // empty: nothing for 0.2 s
     std::unique_lock<std::mutex> l(_m);
     _cv.wait_for(l, std::chrono::milliseconds(200), [this] { return !_q.empty() || !_error.empty(); });
@@ -204,7 +213,56 @@ private:
   std::deque<std::vector<int8_t>> _q;
   size_t _held = 0;
   std::string _error;
+  double _at = 0; // _t's
+  std::atomic<double> _longest{0};
   std::atomic<bool> _stop{false};
+  std::thread _t; // (last: it uses the others)
+};
+
+// What the chip is told, by a thread of its own: each command waits for the bus, about a ms while the samples come. At 500 Hz that would be a quarter of the
+// time, and reading the packets takes 0.7 of it. Answers go before hops, which are said long ahead; else in this order
+class Commands {
+public:
+  Commands() : _t([this] {
+    before_others(kPackets);
+    std::unique_lock<std::mutex> l(_m);
+    try {
+      while (_cv.wait(l, [this] { return _stop || !_answers.empty() || !_hops.empty(); }), !_stop) {
+        auto &q = _answers.empty() ? _hops : _answers;
+        const auto what = std::move(q.front());
+        q.pop_front(), l.unlock(), what(), l.lock();
+      }
+    } catch (const std::exception &e) {
+      l.lock(), _error = e.what();
+    }
+  }) {}
+  ~Commands() { end(); }
+  void hop(std::function<void()> what) { add(_hops, std::move(what)); }
+  void answer(std::function<void()> what) { add(_answers, std::move(what)); }
+  void check() { // throws what went wrong
+    std::lock_guard<std::mutex> l(_m);
+    if (!_error.empty())
+      throw std::runtime_error(_error);
+  }
+  void end() { // what has not been said yet is dropped
+    { std::lock_guard<std::mutex> l(_m); _stop = true, _cv.notify_one(); }
+    if (_t.joinable())
+      _t.join();
+  }
+
+private:
+  using Queue = std::deque<std::function<void()>>;
+  void add(Queue &q, std::function<void()> what) {
+    std::lock_guard<std::mutex> l(_m);
+    if (q.size() >= 100 && _error.empty()) // (0.2 s at least)
+      _error = "the chip does not keep up";
+    q.push_back(std::move(what)), _cv.notify_one();
+  }
+  std::mutex _m;
+  std::condition_variable _cv;
+  Queue _answers, _hops;
+  std::string _error;
+  bool _stop = false;
   std::thread _t; // (last: it uses the others)
 };
 
@@ -212,7 +270,7 @@ private:
 // chip can have turned round after the packet before it
 class Answering {
 public:
-  Answering(const std::string &phrase, wsdr::Cyw43Rx &rx) : _rx(rx), _says(phrase) {
+  Answering(const std::string &phrase, wsdr::Cyw43Rx &rx, Commands &commands) : _rx(rx), _commands(commands), _says(phrase) {
     std::lock_guard<std::mutex> l(g_orders.m);
     _cfg.los_mhz = _says.los(), _cfg.stages = g_orders.stages, _cfg.dry = g_dry;
     Packer::tones(_cfg.tones, _cfg.picks);
@@ -255,7 +313,7 @@ public:
       Packer::Packet p;
       _says.answer(static_cast<uint64_t>(at), channel, how, b, p);
       _given = static_cast<uint64_t>(begins);
-      _rx.answer_at(_given, p);
+      _commands.answer([this, at = _given, p] { _rx.answer_at(at, p); });
     }
   }
   void say() { // twice a second
@@ -274,6 +332,7 @@ private:
   // that have come in, which are some 2 ms old
   static constexpr double kAfter = wsdr::Cyw43Rx::kTurn + 0.05e-3, kBefore = 0.25e-3, kAhead = 12e-3, kLate = 4e-3;
   wsdr::Cyw43Rx &_rx;
+  Commands &_commands;
   wsdr::Cyw43Answers _cfg;
   Answerer _says;
   std::deque<Follower::Hop> _on; // which channel, from which sample on
@@ -299,7 +358,10 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
     std::lock_guard<std::mutex> l(g_orders.m);
     answers = g_orders.answer;
   }
-  const auto answering = answers ? std::make_unique<Answering>(phrase, rx) : nullptr;
+  std::unique_ptr<Answering> answering; // (goes after the commands, which use it)
+  Commands commands;
+  if (answers)
+    answering = std::make_unique<Answering>(phrase, rx, commands);
   rx.start(c, answering ? &answering->config() : nullptr);
   since = now_s();
   Reader reader(rx);
@@ -316,6 +378,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   Follower::Slot last;
   while (on(Doing::Rx, turn)) {
     const auto b = reader.next();
+    commands.check();
     if (!on(Doing::Rx, turn)) // (told to stop while it waited: with another phrase's models it would say "other" of the old link)
       break;
     x.resize(b.size() / 2);
@@ -359,7 +422,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
         say_channels(ch), shown = t;
     }
     for (const auto &h : hops) // (after the channels: they do not wait for it. Never more than the chip's queue holds: Follower::kMaxAhead)
-      h.at ? void(rx.hop_at(h.at, h.channel)) : rx.hop_now(h.channel);
+      commands.hop([&rx, h] { h.at ? void(rx.hop_at(h.at, h.channel)) : rx.hop_now(h.channel); });
     if (change)
       rx.set_gain(gain.step);
     if (st.locked && st.model != told_model)
@@ -381,9 +444,13 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
                   st.tlm_ratio, st.clock_ppm, gain.step, dbm(), static_cast<double>(last.cfo_hz) / 1e3, last.channel);
       if (answering && state == "locked")
         answering->say();
+      if (static const bool times = std::getenv("ELRS_TIMES"); times)
+        if (const double g = reader.longest(); g > 4e-3)
+          std::fprintf(stderr, "samples: %.1f ms from one read to the next\n", 1e3 * g);
       told = t;
     }
   }
+  commands.end();
   rx.stop(); // (the reader's last read ends by itself then)
 }
 
@@ -859,6 +926,7 @@ int main(int argc, char **argv) {
         }).join();
     } catch (const std::exception &e) {
       as_others();
+      std::fprintf(stderr, "%s\n", e.what()); // (the app hears of it when it does not work the third time)
       failed = since > 0 && now_s() - since > 10 ? 1 : failed + 1;
       if (failed == 3)
         give_up(turn);

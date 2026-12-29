@@ -193,12 +193,6 @@ bool Cyw43Rx::answer_at(uint64_t sample, const Cyw43TxPacket &p) {
   return true;
 }
 
-void Cyw43Rx::answer_again(unsigned n, const Cyw43TxPacket &p) {
-  std::vector<Op> o;
-  block(o, kAnswers + 64 * ((n - 1) & 7) + 8, p.data() + 1, 4 * (p.size() - 1));
-  ops(o);
-}
-
 void Cyw43Rx::answers_head(const Cyw43TxHead &h) { put(kHead, h.data(), sizeof h); }
 
 void Cyw43Rx::set_gain(int gain) { ops({{kWrite32, kGain, gain_word(gain)}}); }

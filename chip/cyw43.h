@@ -47,7 +47,7 @@ public:
     // Answers
     unsigned sent = 0, left = 0;  // left out: too late, the oscillator not in tune, or too hot
     int temp = 0;                 // degrees C
-    bool failed = false;          // a packet did not end as it should, or words did not arrive: no more are sent
+    bool failed = false;          // a packet did not end as it should, words did not arrive, or the MAC did not stop: no more are sent
     double ready_us = 0, back_us = 0, spare_us = 0; // from the last sample until it could send, and from the packet's end to the next sample, the most; the least there was to spare
   };
   struct Hopped {
@@ -66,16 +66,14 @@ public:
   size_t read(int8_t *iq, size_t n);
   void stop(); // the chip's Wi-Fi firmware stands still from start() on; the next start() revives it
 
-  // From one thread at a time, also while another reads:
+  // Also while another thread reads. Hops and answers from one thread, the rest from any:
   bool hop_at(uint64_t sample, int entry); // in order; a sample already past: at once. False: the queue is full
   void hop_now(int entry);                 // within some ms; the queued ones are void
   void set_gain(int gain);
   // The packet begins at that sample; what it would hear from 0.35 ms before until 0.25 ms after it are zeros. In order; it needs answers_head() first.
-  // False: 8 are waiting already. One that comes too late is left out. The number of the last one handed over: answers()
+  // False: 8 are waiting already. One that comes too late is left out
   bool answer_at(uint64_t sample, const Cyw43TxPacket &p);
   void answers_head(const Cyw43TxHead &h);  // only while none is waiting
-  unsigned answers() const { return _asked; }
-  void answer_again(unsigned n, const Cyw43TxPacket &p); // another in place of number n, on the same frequency: some ms before its time
   static constexpr double kTurn = 0.33e-3; // s
   uint64_t position();                     // samples made so far, modulo 2^31 (7 minutes)
   Hopped hopped(unsigned k);               // the k-th queued hop, one of the last 32 done (stats().hops)

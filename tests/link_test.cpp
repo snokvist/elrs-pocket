@@ -913,6 +913,7 @@ static void test_heard() {
     CHECK(after("state locked\nlink 250 100 9 9 64 0 0 -60 0 0\nanswering 0 0 40\nanswering 4 0 40\n") == "on");
     CHECK(after("state locked\nlink 250 100 9 9 64 0 0 -60 0 0\nanswering 4 0 40\nanswering 4 0 40\n") == "off");
     CHECK(after("state locked\nanswering 4 0 40\nanswering hot\n") == "chip too hot" && after("state locked\nanswering failed\nstate searching\n") == "off");
+    CHECK(after("state locked\nlink 250 100 9 9 64 0 0 -60 0 0\nanswering 4 0 40\nanswering hot\nanswering 5 0 80\n") == "on"); // it has cooled down
   }
   if (const char *png = std::getenv("SHOT_ANSWERS")) { // (a picture of the page)
     key(KEY_T), heard("state searching", 0.1), a->draw(c), c.save_png(std::string(png) + "-1.png");
@@ -934,6 +935,8 @@ static void test_heard() {
     return false;
   };
   CHECK(heard("model none\nstate locked", 0.2) == "telemok.wav " && heard(high, 0.8) == "armed.wav ");
+  key(KEY_T); // (armed: it does not begin anew now)
+  CHECK(([] { app::Settings s; return s.load(), !s.answer; })());
   key(KEY_A); // (Model Match is off: nothing to accept)
   CHECK(!kept());
   CHECK(heard("model 5\nstate other", 0.2) == "telemko.wav ");

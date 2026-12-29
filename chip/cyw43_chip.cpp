@@ -159,6 +159,7 @@ void Cyw43Chip::close() {
 }
 
 void Cyw43Chip::ops(const std::vector<Op> &o, uint32_t *r, size_t n) {
+  std::lock_guard<std::mutex> l(_one);
   if (::pwrite(_ops, o.data(), o.size() * sizeof(Op), 0) < 0 || (n && ::pread(_ops, r, 4 * n, 0) != static_cast<ssize_t>(4 * n)))
     throw std::runtime_error(std::string("the chip does not answer: ") + std::strerror(errno));
 }

@@ -220,6 +220,9 @@ void App::key(const Press &p, Canvas &c) {
     _keys.press(p); // (its letters are none of those below)
   if (on_air && (p.code == KEY_TAB || p.code == KEY_P || p.code == KEY_O || p.code == KEY_V || p.code == KEY_R || p.code == KEY_T || p.code == KEY_U || p.code == KEY_B))
     return _toast.show("Esc stops sending first");
+  const bool armed = _page == Page::Rx && _radio.state == "locked" && _radio.sticks && _radio.ch[4] > 992;
+  if (armed && (p.code == KEY_T || (p.code == KEY_V && _set.answer))) // (it begins anew then: some seconds without channels)
+    return _toast.show("not while armed");
   switch (p.code) {
   case KEY_TAB: return go(_page == Page::Rx ? Page::Tx : Page::Rx);
   case KEY_P: _typing = true, _typed.clear(); return;
