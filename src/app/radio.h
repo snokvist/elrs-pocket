@@ -19,6 +19,7 @@ public:
   std::string state, error; // error: of the last thing that failed, until something works again
   int ch[12] = {992, 992, 172, 992, 191, 191, 191, 191, 191, 191, 191, 191};
   bool sticks = false;      // ch is from this session
+  int model = -1;           // the radio's, by its Model Match, while state is "locked" or "other"; -1: that is off
   struct {
     int rate = 0, quality = 0, tlm = 0, gain = 0, channel = 0;
     unsigned long long read = 0, sent = 0;
@@ -29,6 +30,7 @@ public:
   } tx;
   struct { // while sending: what the receiver answers
     bool there = false; // it hears us
+    int fits = 1;       // 0: but it is set to another model, and hands nothing on
     int quality = 0, dbm = 0, snr = 0, down_quality = 0, down_dbm = 0;
   } back;
   struct Flight { // what its flight controller says, and when it came (-1e9: never)

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <sstream>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -42,7 +43,11 @@ void Settings::load() {
     const int n = std::atoi(v.c_str());
     if (k == "phrase")
       phrase = v.substr(0, kLongest);
-    else if (k == "source" && (v == "keys" || v == "usb" || v == "uart"))
+    else if (k == "models") {
+      std::istringstream in(v);
+      for (int m; in >> m;)
+        models |= m >= 0 && m < 63 ? uint64_t{1} << m : 0;
+    } else if (k == "source" && (v == "keys" || v == "usb" || v == "uart"))
       source = v;
     else if (k == "uart")
       uart = n != 0;
@@ -59,11 +64,19 @@ void Settings::load() {
   }
 }
 
+std::string Settings::models_line() const {
+  std::string l = "models";
+  for (int n = 0; n < 63; n++)
+    if (models >> n & 1)
+      l += " " + std::to_string(n);
+  return models ? l : l + " none";
+}
+
 std::string Settings::save() const {
   const std::string f = settings_file(), dir = f.substr(0, f.rfind('/')), part = f + ".new";
   ::mkdir(dir.substr(0, dir.rfind('/')).c_str(), 0755);
   ::mkdir(dir.c_str(), 0700);
-  const std::string all = "phrase " + phrase + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nrate " + std::to_string(rate) + "\nsound " + (sound ? "1" : "0") + "\nanswers " + (answers ? "1" : "0") + "\n";
+  const std::string all = "phrase " + phrase + "\n" + models_line() + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nrate " + std::to_string(rate) + "\nsound " + (sound ? "1" : "0") + "\nanswers " + (answers ? "1" : "0") + "\n";
   const int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   bool ok = fd >= 0 && ::fchmod(fd, 0600) == 0 && ::write(fd, all.data(), all.size()) == static_cast<ssize_t>(all.size()) && ::fsync(fd) == 0;
   std::string why = ok ? "" : std::strerror(errno);
@@ -118,6 +131,7 @@ void App::begin() {
 
 void App::orders() {
   _radio.tell("phrase " + _set.phrase);
+  _radio.tell(_set.models_line());
   changed();
 }
 
@@ -146,11 +160,14 @@ void App::typing(const Press &p) {
   } else if (p.code == KEY_ENTER) {
     if (_typed.empty())
       return;
+    if (_typed != _set.phrase)
+      _set.models = 0;
     _set.phrase = _typed, _typed.clear(), _typing = false;
     save();
-    _radio.tell("mode off"), _radio.tell("phrase " + _set.phrase);
+    _radio.tell("mode off"), _radio.tell("phrase " + _set.phrase), _radio.tell(_set.models_line());
     _ear = {}; // (the old link is not lost, and the next one not recovered)
-    if (_radio.state == "locked")
+    _radio.model = -1; // (nor is its model to be accepted for this phrase, whatever is still said of it)
+    if (_radio.state == "locked" || _radio.state == "other")
       _radio.state = "off", _radio.sticks = false;
     go(_page);
   } else if (p.code == KEY_ESC) {
@@ -217,6 +234,14 @@ void App::key(const Press &p, Canvas &c) {
     if (_set.source == "uart" && !_set.uart)
       _set.uart = true, changed();
     return _radio.tell("mode tx");
+  case KEY_A: // this model's sticks: yes, or not any more
+    if (_page != Page::Rx || _radio.model < 0 || (_radio.state != "other" && _radio.state != "locked"))
+      return;
+    if (_t - _model_at < 0.7) // (who presses it now has seen another one)
+      return _toast.show("the model has just changed: look again");
+    _set.models ^= uint64_t{1} << _radio.model;
+    _radio.tell(_set.models_line());
+    return save();
   case KEY_O:
     if (_page == Page::Rx)
       return;
@@ -267,6 +292,8 @@ void App::hear(double dt) {
 void App::step(const Input &in, double dt) {
   _t += dt;
   _radio.update();
+  if (_radio.model != _model || _radio.state != _state)
+    _model = _radio.model, _state = _radio.state, _model_at = _t;
   hear(dt);
   if (_unsaved && !sending())
     save();
@@ -329,7 +356,7 @@ void App::draw(Canvas &c) {
   c.fill(0, 0, kScreenW, 16, kPanel);
   int x = c.text(4, 0, "RECEIVE", rx ? kText : kGrid, Font::Big);
   c.text(x + 12, 0, "TRANSMIT", rx ? kGrid : kText, Font::Big);
-  const std::string st = _typing ? "" : bad ? "stopped" : s == "sending" ? "ON THE AIR" : !rx && s == "off" ? "not sending" : s;
+  const std::string st = _typing ? "" : bad ? "stopped" : s == "sending" ? "ON THE AIR" : !rx && s == "off" ? "not sending" : s == "other" ? "OTHER MODEL" : s;
   c.text(kScreenW - 4 - Canvas::text_w(st), 2, st, bad || s == "sending" ? kErr : s == "locked" ? kOk : kWarn);
   const auto message = [&](const std::string &a, const std::string &b) {
     draw_box(c, 8, 24, kScreenW - 16, 96);
@@ -350,6 +377,9 @@ void App::draw(Canvas &c) {
   } else if (bad) {
     message(_radio.error, "");
     k1 = "Enter again  Tab other page  Esc Esc exit";
+  } else if (rx && s == "other") {
+    message("The radio is there, but for model " + std::to_string(_radio.model) + ".", "Its Model Match is on, and that model has not been accepted here: its sticks go nowhere. If it is the right one, press A.");
+    k1 = "A ACCEPT this model  Tab transmit  P phrase";
   } else if (rx && s != "locked") {
     s == "searching" ? message("Listening for the radio...", "ExpressLRS 3.x, 2.4 GHz, 50 to 500 Hz. Take the battery out of anything else that is bound to it.")
                      : message("Turning the board's Wi-Fi chip into a radio...", "The board has no Wi-Fi until this app is left.");
@@ -364,6 +394,8 @@ void App::draw(Canvas &c) {
     std::snprintf(b, sizeof b, "%d Hz", _radio.link.rate), row("rate", b);
     const bool armed = _radio.sticks && _radio.ch[4] > 992;
     row("AUX1", armed ? "ARMED" : "disarmed", armed ? kErr : kText);
+    if (_radio.model >= 0)
+      k1 = "Tab transmit  P phrase  A not model " + std::to_string(_radio.model) + "  Esc Esc exit";
   } else if (s == "off" || s == "starting") {
     const char *from = _set.source == "keys" ? "this keyboard" : _set.source == "usb" ? "the USB serial port (CRSF)" : "the UART (CRSF)";
     std::snprintf(b, sizeof b, "Sticks from %s.", from);
@@ -397,7 +429,7 @@ void App::draw(Canvas &c) {
       else
         row("sent", std::to_string(_set.rate) + " Hz, " + std::to_string(_set.stages) + "/8");
       const auto &a = _radio.back; // how the receiver hears us
-      row("heard", !_set.answers ? "not asked" : !a.there ? "no answer" : std::to_string(a.quality) + "%, " + std::to_string(a.dbm) + " dBm", !_set.answers ? kDim : !a.there || a.quality < 60 ? kWarn : kOk);
+      row("heard", !_set.answers ? "not asked" : !a.there ? "no answer" : !a.fits ? "OTHER MODEL" : std::to_string(a.quality) + "%, " + std::to_string(a.dbm) + " dBm", !_set.answers ? kDim : a.there && !a.fits ? kErr : !a.there || a.quality < 60 ? kWarn : kOk);
     }
     k1 = "Esc STOP", k2.clear();
     if (_set.source == "keys")

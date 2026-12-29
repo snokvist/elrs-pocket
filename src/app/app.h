@@ -7,6 +7,7 @@
 //   y 144-169  keys
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include "draw.h"
@@ -20,6 +21,8 @@ struct Settings { // ~/.config/elrs-pocket/settings, for its owner's eyes only: 
   std::string phrase, source = "keys";
   int uart_baud = 420000, stages = 2, rate = 50; // rate: packets a second, to send
   bool uart = true, sound = true, answers = true; // answers: the receiver's, while sending (telemetry)
+  uint64_t models = 0; // bit N: with the radio's Model Match on, model N's sticks are handed on. The phrase's: another one begins without any
+  std::string models_line() const; // "models none|N ..", for the radio and for the file
   void load();
   std::string save() const; // what failed, or ""
 };
@@ -60,6 +63,9 @@ private:
   std::string _command, _shots, _typed, _line;
   bool _typing = false, _ended = false, _unsaved = false; // _unsaved: the settings; the card can be slow, and while it sends nothing may wait for it
   double _t = 0, _esc = -10, _told = 0;
+  int _model = -1;       // the radio's model and state, as they have been since _model_at
+  std::string _state;
+  double _model_at = 0;
 
   bool sending() const { return _page == Page::Tx && _radio.running() && _radio.state != "off" && _radio.error.empty(); }
   void go(Page p);

@@ -29,6 +29,7 @@ struct Both {
   int dbm1 = 0, dbm2 = 0, quality = 0, snr = 0, antenna = 0; // up. dbm2: 0 with one antenna; snr: dB
   int rate_hz = 0;
   int down_dbm = 0, down_quality = 0;
+  bool fits = true; // the receiver takes us for its model's radio. If not it hears us, and hands nothing on
 };
 Frame link_frame(const Both &l);
 
