@@ -152,7 +152,7 @@ CRSF, 8N1, both directions, the same on both.
 - **Coming in** (TRANSMIT, with O at USB or UART): channel frames, at least three a second. It begins to send when AUX1 is low, and says "disarmed" in all packets of the first 0.1 s in any case. When none comes for half a
   second it stops sending; it begins again by itself once they are back **and AUX1 has been low**. The same if AUX1 goes high while the chip still starts.
   The port they come from does not get the channels back: an echo would keep them alive.
-- While receiving, what comes in is not used: nothing is sent back to the radio.
+- While receiving, what comes in is only used when it answers the radio.
 - The Grove port's 5 V is off, and this app leaves it so (Settings > ExtPort). Do not switch it on if what you connect has power of its own.
 - The UART's bits were measured 1 to 2.5 % longer than they should be, which serial receivers allow for.
 - If M5Stack's ADB is on, the USB port is taken, and this app does without.
@@ -178,10 +178,11 @@ CRSF, 8N1, both directions, the same on both.
 | TRANSMIT with a phrase whose chirps are mirrored (every second one), to a real ExpressLRS receiver, 20 s each at 50, 250 and 500 Hz (2026-12-29) | 60 of 60 jumps of a stick, quality 100 % |
 | Its answers at 500 Hz, one in 8 packets, a minute each | in the same room 3654 of 3745; 90 of the 91 others were missed by a fault that is mended since, and are read from their recordings now. In another room, the receiver at the limit of what it hears (-82 to -116 dBm): 3553 of 3751 |
 | RECEIVE going through the motions of an answer, transmitter off, on the board, up to 125 a second | all at their time; it does not hear from 0.35 ms before to 0.15 ms after one (0.25 when it looks at the temperature) |
-| RECEIVE answering a real radio (1:4, and 1:2 for its first 5 s; lowest power) | it shows signal strength and link quality. 50 Hz, 25 s: 365 answers, all at their time, 831 of 836 packets read; 500 Hz, 45 s: 6191 answers, 31 left out, 16030 of 16050 read |
+| RECEIVE answering a real radio (2026-12-30; 1:4, and 1:2 for some 5 s after it connects; lowest power) | it shows signal strength and link quality at all six rates. 500 Hz, ten minutes: 223872 of 223995 packets read, 75551 answers, 9 left out, the chip at 50 °C at most. 333, 250 and 100 Hz, some 30 s each: 3 or 4 packets missed; 50 Hz, 25 s: 5. 150 Hz was only tried for 8 s, nearly all of it at 1:2: 25 missed, all in the first second |
+| The same, with a made flight controller on a pseudo terminal in place of the USB port, and changes in the radio's menu | battery, GPS and flight mode show up on the radio; at 500 Hz another telemetry ratio, "Send VTx" and another model, and back: the connection came back each time |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
-**Not tried yet:** RECEIVE's answers to a real radio at other rates than 50 and 500 Hz, at more than the lowest power, or for longer than a minute; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
+**Not tried yet:** RECEIVE's answers at more than the lowest power, over a distance, for longer than ten minutes, or with a real flight controller; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
 nothing at the other end, not cleared up yet); timing frames with a real EdgeTX radio; range, long runs.
 
 ## Building
