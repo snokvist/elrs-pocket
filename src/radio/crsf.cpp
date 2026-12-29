@@ -96,7 +96,7 @@ About about(const Frame &f, Flight &out) {
   return About::Other;
 }
 
-bool Parser::feed(const uint8_t *b, size_t n, Channels &out) {
+bool Parser::feed(const uint8_t *b, size_t n, Channels &out, std::vector<Frame> *says) {
   _b.insert(_b.end(), b, b + n);
   bool any = false;
   size_t i = 0;
@@ -118,6 +118,8 @@ bool Parser::feed(const uint8_t *b, size_t n, Channels &out) {
       for (size_t k = 0; k < 16 * 11; k++)
         out[k / 11] = static_cast<uint16_t>(out[k / 11] | (_b[i + 3 + k / 8] >> (k % 8) & 1) << (k % 11));
       any = true;
+    } else if (Frame f(_b.begin() + static_cast<long>(i), _b.begin() + static_cast<long>(i + len + 2)); says && for_radio(f)) {
+      says->push_back(std::move(f));
     }
     i += len + 2;
   }

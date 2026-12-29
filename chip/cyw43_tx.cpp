@@ -19,9 +19,6 @@ namespace {
 // The chip's memory while it sends (tx/tx.c)
 constexpr uint32_t kPsm = 0x22000, kCtl = 0x25000, kCode = 0x26000, kHook = 0x27700, kMbox = 0x27800, kLib = 0x28000, kPick = 0x30000, kPkt = 0x23000, kHead = 0x32000, kFreq = 0x37000, kDdc = 0x3b000, kHeard = 0x40000, kHeardBytes = 0x20000;
 constexpr uint32_t kMacReset = 0x18101800; // bit 0: the MAC is in reset, which the firmware does to it after some seconds without work
-constexpr double kMhz = 163.2;
-// What cancels the carrier's rest and the image best on the one board measured; the same all over the band
-constexpr int kCarrierI = -8, kCarrierQ = 70, kIqA = 14, kIqB = 6;
 constexpr uint32_t kNone = 0xffffffff; // a packet that the chip leaves out
 constexpr uint32_t place(unsigned k) { return kPkt + 64 * (k % Cyw43Tx::kRing); }
 constexpr uint32_t kNewest = 64 * Cyw43Tx::kRing; // from a packet's place to its newest version's
@@ -98,11 +95,10 @@ bool Cyw43Tx::begin(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &fi
   put(kLib, c.tones.data(), 4 * c.tones.size());
   put(kPick, c.picks.data(), c.picks.size());
   uint32_t ctl[48] = {0};
-  ctl[1] = fw::seq_bytes, ctl[2] = 62, ctl[3] = static_cast<uint32_t>(std::lround(c.slot_us * kMhz)), ctl[4] = 22;
-  ctl[6] = (((1u << c.stages) - 1) << 8 | 0x0F) << 16 | 0x7F18;
+  ctl[1] = fw::seq_bytes, ctl[2] = kDigital, ctl[3] = static_cast<uint32_t>(std::lround(c.slot_us * kMhz)), ctl[4] = kDelay;
+  ctl[6] = stages_word(c.stages);
   ctl[15] = c.dry, ctl[16] = static_cast<uint32_t>(c.hot);
-  ctl[25] = 1u << 31 | (kCarrierI & 255) << 8 | (kCarrierQ & 255);
-  ctl[26] = 1u << 31 | (kIqA & 1023) | (kIqB & 1023) << 16;
+  ctl[25] = kCarrier, ctl[26] = kIq;
   ctl[29] = static_cast<uint32_t>(first.size());
   _listen_bytes = static_cast<size_t>(c.listen_us * 10 / 256 * 256);
   ctl[41] = static_cast<uint32_t>(_listen_bytes / 4), ctl[47] = static_cast<uint32_t>((_listen_bytes + kBlock - 1) / kBlock * kBlock), ctl[42] = gain_word(c.gain), ctl[43] = fw::ddc_bytes;

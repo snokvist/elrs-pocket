@@ -5,6 +5,7 @@
 //   in, lines:  "phrase TEXT"   first of all
 //               "mode off|rx|tx"
 //               "source keys|usb|uart", "stages 1|2|4|8", "rate 50|100|150|250|333|500", "answers on|off"   the transmitter's; they count from the next "mode tx" on
+//               "answer on|off"   "mode rx" answers the radio, so that it shows a connection: IT SENDS THEN, with as much power as "stages" says. From the next "mode rx" on
 //               "keys CH1 CH2 CH3 CH4 AUX"   0..1023 each; AUX: bit 0 AUX1 .. bit 7 AUX8. At least 3 a second, or it stops sending
 //               "uart off|BAUD"
 //               "models none|N .."   whose sticks "mode rx" hands on when the radio's Model Match is on; at once
@@ -13,6 +14,7 @@
 //   out, lines: "state off|searching|locked|other|waiting|starting|sending"   other: the link is there, but for a model that is not among "models"
 //               "model N|none"   before "state locked" and "other", and when it changes: the radio's, by its Model Match (none: it is off)
 //               "link RATE QUALITY READ SENT TLM CLOCK_PPM GAIN DBM CFO_KHZ CHANNEL"   twice a second while locked
+//               "answering SENT LEFT TEMP"   twice a second while it answers the radio; LEFT: left out (they came too late); "answering hot|failed": no more
 //               "ch CH1 .. CH12"   25 a second: the channels (CRSF's numbers) that came in, or go out
 //               "tx SECONDS EMPTY TEMP"   twice a second; "done SLOTS SENT EMPTY LATE TEMP_MOST NEWEST" after each time on the air
 //               "back QUALITY DBM SNR DOWN_QUALITY DOWN_DBM GAIN READ OF MODEL" 4 a second while the receiver's answers come in (the first three are
@@ -71,7 +73,7 @@ struct Orders { // what the app has said last
   int stages = 2, rate = 50;
   crsf::Channels keys = crsf::at_rest();
   double keys_at = -1e9;
-  bool answers = true;
+  bool answers = true, answer = false;
 } g_orders;
 
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
@@ -206,6 +208,80 @@ private:
   std::thread _t; // (last: it uses the others)
 };
 
+// What receive() answers, and when: in the slots that the radio leaves free. As a real receiver it begins shortly before the slot does, but not before the
+// chip can have turned round after the packet before it
+class Answering {
+public:
+  Answering(const std::string &phrase, wsdr::Cyw43Rx &rx) : _rx(rx), _says(phrase) {
+    std::lock_guard<std::mutex> l(g_orders.m);
+    _cfg.los_mhz = _says.los(), _cfg.stages = g_orders.stages, _cfg.dry = g_dry;
+    Packer::tones(_cfg.tones, _cfg.picks);
+  }
+  const wsdr::Cyw43Answers &config() const { return _cfg; }
+  // What the follower says
+  void heard(const Follower::Status &st, const std::vector<Follower::Slot> &slots, const std::vector<Follower::Hop> &hops) {
+    if (st.locked && st.locks != _locks) // (the last answer of the link before is more than a second old)
+      _locks = st.locks, _says.rate(st.rate_hz), _rx.answers_head(_says.head()), _on = {{0, kSyncChannel}}, _last = {}, _given = _good = 0;
+    for (const auto &h : hops)
+      if (h.at)
+        _on.push_back({h.at, h.channel});
+    for (const auto &s : slots) {
+      _last = s;
+      if (s.ok)
+        _good = s.at, _says.heard(s.at, mode_for(st.rate_hz)->bytes == kFullBytes ? s.full : s.bytes, s.nonce, st.tlm_ratio, !st.switches);
+    }
+    while (_on.size() > 1 && _on[1].at < _last.at)
+      _on.pop_front();
+  }
+  // The answers whose time is near. n: samples so far
+  void answer(const Follower::Status &st, uint64_t n, const Answerer::How &how, Ports &ports) {
+    for (crsf::Frame f; ports.says(f);)
+      _says.say(f);
+    if (st.tlm_ratio < 2 || !_last.at || !_good || n > _good + static_cast<uint64_t>(0.5 * kFs)) // (none while nothing comes in)
+      return;
+    const Mode &m = *mode_for(st.rate_hz);
+    const double slot = m.slot_us * 1e-6 * kFs * (1 + st.clock_ppm * 1e-6), silence = slot - m.burst_s() * kFs, now = static_cast<double>(n);
+    for (int j = st.tlm_ratio - _last.nonce % st.tlm_ratio;; j += st.tlm_ratio) {
+      const double at = static_cast<double>(_last.at) + j * slot, begins = std::max(at - silence + kAfter * kFs, at - kBefore * kFs);
+      if (begins > now + kAhead * kFs)
+        break;
+      if (begins < now + kLate * kFs || begins < static_cast<double>(_given) + slot)
+        continue;
+      int channel = -1;
+      for (const auto &h : _on)
+        if (static_cast<double>(h.at) <= at)
+          channel = h.channel;
+      uint8_t b[kFullBytes];
+      Packer::Packet p;
+      _says.answer(static_cast<uint64_t>(at), channel, how, b, p);
+      _given = static_cast<uint64_t>(begins);
+      _rx.answer_at(_given, p);
+    }
+  }
+  void say() { // twice a second
+    const auto s = _rx.stats();
+    if (s.failed || s.temp >= _cfg.hot)
+      std::puts(s.failed ? "answering failed" : "answering hot");
+    else
+      std::printf("answering %u %u %d\n", s.sent, s.left, s.temp);
+    if (std::getenv("ELRS_TIMES"))
+      std::fprintf(stderr, "answers: ready after %.0f us, to spare %.0f, back %.0f\n", s.ready_us, s.spare_us, s.back_us);
+  }
+
+private:
+  static constexpr double kFs = wsdr::Cyw43Rx::kFs;
+  // s. kAfter: from the end of the packet before; kBefore: the slot (a real one: 0.2 ms); kAhead, kLate: from when to when it is handed to the chip, by the samples
+  // that have come in, which are some 2 ms old
+  static constexpr double kAfter = wsdr::Cyw43Rx::kTurn + 0.05e-3, kBefore = 0.25e-3, kAhead = 12e-3, kLate = 4e-3;
+  wsdr::Cyw43Rx &_rx;
+  wsdr::Cyw43Answers _cfg;
+  Answerer _says;
+  std::deque<Follower::Hop> _on; // which channel, from which sample on
+  Follower::Slot _last;
+  unsigned _locks = 0;
+  uint64_t _given = 0, _good = 0; // where the last answer begins, and the last packet that was read
+};
+
 void receive(const std::string &phrase, unsigned turn, Ports &ports, double &since) { // since: when the samples began to come
   const Uid uid = uid_of_phrase(phrase);
   const uint16_t seed = link_seed(uid);
@@ -218,7 +294,13 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   Follower link(uid, wsdr::Cyw43Rx::kFs, 0.4e6);
   Unpacker unpack;
   wsdr::Cyw43Rx rx;
-  rx.start(c);
+  bool answers;
+  {
+    std::lock_guard<std::mutex> l(g_orders.m);
+    answers = g_orders.answer;
+  }
+  const auto answering = answers ? std::make_unique<Answering>(phrase, rx) : nullptr;
+  rx.start(c, answering ? &answering->config() : nullptr);
   since = now_s();
   Reader reader(rx);
   std::puts("state searching");
@@ -226,6 +308,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   std::vector<Follower::Slot> slots;
   std::vector<Follower::Hop> hops;
   double told = 0, shown = 0, linked = 0;
+  uint64_t fed = 0;
   const auto wanted = [](int model) { return model < 0 || g_models >> model & 1; }; // (Model Match is off: as a receiver that is set to no model)
   std::string state = "searching";
   int from = -1, told_model = -2; // whose packets unpack has had; what has been said
@@ -239,7 +322,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
     for (size_t i = 0; i < x.size(); i++)
       x[i] = {static_cast<float>(b[2 * i]) / 128, static_cast<float>(b[2 * i + 1]) / 128};
     slots.clear(), hops.clear();
-    link.feed(x.data(), x.size(), slots, hops);
+    link.feed(x.data(), x.size(), slots, hops), fed += x.size();
     const double t = now_s();
     const auto st = link.status();
     // (dBm: from one access point's level as its own driver gave it; good to some 5 dB)
@@ -286,11 +369,18 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
       if (!st.locked)
         unpack.forget();
     }
+    if (answering) {
+      answering->heard(st, slots, hops);
+      if (state == "locked" && !old) // (never as another model's receiver)
+        answering->answer(st, fed, {static_cast<int>(dbm()), st.quality}, ports);
+    }
     if (t - linked > 0.2) // (without a link too, or with another model's: quality 0)
       ports.send(crsf::link_frame(state == "locked" ? crsf::Link{static_cast<int>(dbm()), st.quality, st.rate_hz} : crsf::Link{})), linked = t;
     if (st.locked && t - told > 0.5) {
       std::printf("link %d %d %llu %llu %d %.1f %d %.0f %.1f %d\n", st.rate_hz, st.quality, static_cast<unsigned long long>(st.read), static_cast<unsigned long long>(st.sent),
                   st.tlm_ratio, st.clock_ppm, gain.step, dbm(), static_cast<double>(last.cfo_hz) / 1e3, last.channel);
+      if (answering && state == "locked")
+        answering->say();
       told = t;
     }
   }
@@ -677,6 +767,8 @@ void order(const std::string &l, Ports &ports) {
       g_orders.source = v;
     else if (what == "answers")
       g_orders.answers = v != "off";
+    else if (what == "answer")
+      g_orders.answer = v == "on";
     else if (const int n = std::atoi(v.c_str()); what == "stages" && (n == 1 || n == 2 || n == 4 || n == 8))
       g_orders.stages = n;
     else if (what == "rate" && std::find(std::begin(kRates), std::end(kRates), n) != std::end(kRates))

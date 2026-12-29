@@ -55,6 +55,8 @@ void Settings::load() {
       sound = n != 0;
     else if (k == "answers")
       answers = n != 0;
+    else if (k == "answer")
+      answer = n != 0;
     else if (k == "baud" && std::find(std::begin(kBauds), std::end(kBauds), n) != std::end(kBauds))
       uart_baud = n;
     else if (k == "stages" && (n == 1 || n == 2 || n == 4 || n == 8))
@@ -76,7 +78,7 @@ std::string Settings::save() const {
   const std::string f = settings_file(), dir = f.substr(0, f.rfind('/')), part = f + ".new";
   ::mkdir(dir.substr(0, dir.rfind('/')).c_str(), 0755);
   ::mkdir(dir.c_str(), 0700);
-  const std::string all = "phrase " + phrase + "\n" + models_line() + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nrate " + std::to_string(rate) + "\nsound " + (sound ? "1" : "0") + "\nanswers " + (answers ? "1" : "0") + "\n";
+  const std::string all = "phrase " + phrase + "\n" + models_line() + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nrate " + std::to_string(rate) + "\nsound " + (sound ? "1" : "0") + "\nanswers " + (answers ? "1" : "0") + "\nanswer " + (answer ? "1" : "0") + "\n";
   const int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   bool ok = fd >= 0 && ::fchmod(fd, 0600) == 0 && ::write(fd, all.data(), all.size()) == static_cast<ssize_t>(all.size()) && ::fsync(fd) == 0;
   std::string why = ok ? "" : std::strerror(errno);
@@ -141,6 +143,7 @@ void App::changed() {
   _radio.tell("stages " + std::to_string(_set.stages));
   _radio.tell("rate " + std::to_string(_set.rate));
   _radio.tell(_set.answers ? "answers on" : "answers off");
+  _radio.tell(_set.answer ? "answer on" : "answer off");
 }
 
 void App::go(Page p) {
@@ -253,15 +256,22 @@ void App::key(const Press &p, Canvas &c) {
     _set.rate = after(kRates, _set.rate);
     break;
   case KEY_T:
-    if (_page == Page::Rx)
-      return;
+    if (_page == Page::Rx) {
+      _set.answer = !_set.answer;
+      changed(), save();
+      return go(Page::Rx); // (a new start: the chip is made ready for it)
+    }
     _set.answers = !_set.answers;
     break;
   case KEY_V: {
-    if (_page == Page::Rx)
+    if (_page == Page::Rx && !_set.answer)
       return;
     constexpr int kStages[] = {1, 2, 4, 8};
     _set.stages = after(kStages, _set.stages);
+    if (_page == Page::Rx) {
+      changed(), save();
+      return go(Page::Rx);
+    }
     break;
   }
   default: return;
@@ -356,14 +366,16 @@ void App::draw(Canvas &c) {
   c.fill(0, 0, kScreenW, 16, kPanel);
   int x = c.text(4, 0, "RECEIVE", rx ? kText : kGrid, Font::Big);
   c.text(x + 12, 0, "TRANSMIT", rx ? kGrid : kText, Font::Big);
-  const std::string st = _typing ? "" : bad ? "stopped" : s == "sending" ? "ON THE AIR" : !rx && s == "off" ? "not sending" : s == "other" ? "OTHER MODEL" : s;
-  c.text(kScreenW - 4 - Canvas::text_w(st), 2, st, bad || s == "sending" ? kErr : s == "locked" ? kOk : kWarn);
+  const std::string st = _typing ? "" : bad ? "stopped" : s == "sending" ? "ON THE AIR" : !rx && s == "off" ? "not sending" : s == "other" ? "OTHER MODEL" : s == "locked" && _radio.answering.on ? "ANSWERING" : s == "locked" && _radio.answering.why ? "NO ANSWERS" : s;
+  c.text(kScreenW - 4 - Canvas::text_w(st), 2, st, bad || s == "sending" ? kErr : s == "locked" ? (_radio.answering.why ? kErr : kOk) : kWarn);
   const auto message = [&](const std::string &a, const std::string &b) {
     draw_box(c, 8, 24, kScreenW - 16, 96);
     const int y = draw_wrapped(c, 16, 30, kScreenW - 32, a, kText, 118);
     draw_wrapped(c, 16, y + 4, kScreenW - 32, b, kDim, 118);
   };
   std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = std::string("U UART on/off  B its baud rate  M ") + (_set.sound ? "mute" : "unmute");
+  if (rx)
+    k2 = _set.answer ? "T ANSWERS the radio  V " + std::to_string(_set.stages) + "/8  U B UART  M " + (_set.sound ? "mute" : "unmute") : "T answer the radio  U B UART  M " + std::string(_set.sound ? "mute" : "unmute");
   char b[64];
   if (_typing) {
     draw_box(c, 8, 24, kScreenW - 16, 96);
@@ -381,7 +393,7 @@ void App::draw(Canvas &c) {
     message("The radio is there, but for model " + std::to_string(_radio.model) + ".", "Its Model Match is on, and that model has not been accepted here: its sticks go nowhere. If it is the right one, press A.");
     k1 = "A ACCEPT this model  Tab transmit  P phrase";
   } else if (rx && s != "locked") {
-    s == "searching" ? message("Listening for the radio...", "ExpressLRS 3.x, 2.4 GHz, 50 to 500 Hz. Take the battery out of anything else that is bound to it.")
+    s == "searching" ? message("Listening for the radio...", _set.answer ? "It will answer it. The real receiver must have no power: two that answer disturb each other." : "ExpressLRS 3.x, 2.4 GHz, 50 to 500 Hz. Take the battery out of anything else that is bound to it.")
                      : message("Turning the board's Wi-Fi chip into a radio...", "The board has no Wi-Fi until this app is left.");
   } else if (rx) {
     draw_sticks(c);
@@ -391,7 +403,8 @@ void App::draw(Canvas &c) {
     const auto row = [&](const char *name, const char *v, Px col = kText) { c.text(190, y, name, kDim), c.text(238, y, v, col), y += 13; };
     std::snprintf(b, sizeof b, "~%.0f dBm", _radio.link.dbm), row("level", b);
     std::snprintf(b, sizeof b, "%llu/%llu", _radio.link.sent - _radio.link.read, _radio.link.sent), row("lost", b);
-    std::snprintf(b, sizeof b, "%d Hz", _radio.link.rate), row("rate", b);
+    std::snprintf(b, sizeof b, !_set.answer ? "%d Hz" : _radio.link.tlm ? "%d Hz, 1:%d" : "%d Hz, never", _radio.link.rate, _radio.link.tlm); // (and how often the radio lets it answer)
+    _radio.answering.why ? row("rate", _radio.answering.why, kErr) : row("rate", b, _set.answer && !_radio.link.tlm ? kWarn : kText);
     const bool armed = _radio.sticks && _radio.ch[4] > 992;
     row("AUX1", armed ? "ARMED" : "disarmed", armed ? kErr : kText);
     if (_radio.model >= 0)

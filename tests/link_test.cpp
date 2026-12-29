@@ -391,6 +391,147 @@ static void test_pieces() { // what the flight controller says, out of the recei
   }
 }
 
+// A radio with ExpressLRS 3 at the other end: what it makes of the answers, and what it sends
+struct TheirRadio {
+  bool full = false;
+  // the flight controller's frames: a piece counts when it is the next, and turns the bit; number 1 begins anew at any time; 0 is the last one, if there was one before it
+  int next = 1;
+  bool bit = false;
+  crsf::Frame f;
+  std::vector<crsf::Frame> got;
+  int bad = 0;
+  void piece(int number, const uint8_t *b, int n) {
+    if (number == (full ? 31 : 63))
+      return void((bit = !bit, next = 1, f.clear()));
+    if (number == 1 && next > 1)
+      next = 1, f.clear();
+    if (number ? number != next : next == 1)
+      return;
+    bit = !bit, next++, f.insert(f.end(), b, b + n);
+    if (!number)
+      crsf::for_radio(f) ? got.push_back(f) : void(bad++), next = 1, f.clear();
+  }
+  // its own message for the receiver, in so many pieces: the next one only when the link statistics say that this one has come
+  int pieces = 0, now = 0;
+  bool wait = true;
+  std::vector<int> told; // in which order they were confirmed
+  crsf::Both link;
+  void hear(const uint8_t *b) {
+    CHECK((b[0] & 3) == kTelemetry);
+    const bool says = link_of(b, full, link);
+    if (full)
+      piece(b[0] >> 3, b + (says ? 5 : 1), says ? 6 : 10);
+    else if (!says)
+      piece(b[1] >> 2, b + 2, 5);
+    if (says && now && (b[full ? 3 : 4] >> 7) == wait)
+      told.push_back(now), wait = !wait, now = now == pieces ? 0 : now + 1;
+  }
+  void data(uint8_t *b) const { // the piece it is at
+    const int number = now == pieces ? 0 : now;
+    b[0] = static_cast<uint8_t>(full ? kData | number << 2 : kData), b[1] = static_cast<uint8_t>(full ? now : number), b[2] = static_cast<uint8_t>(now), b[3] = 7;
+  }
+};
+
+static void test_answers() { // what RECEIVE says to the radio, over a link that loses packets both ways, made some slots before its time
+  const auto good = [](uint8_t kind, size_t n, uint8_t with) { // a frame with so many bytes in it
+    crsf::Frame f{0xC8, static_cast<uint8_t>(n + 2), kind};
+    for (size_t i = 0; i < n; i++)
+      f.push_back(static_cast<uint8_t>(with + 3 * i));
+    f.push_back(0);
+    for (crsf::Frame g = f; !crsf::for_radio(g); g = f)
+      f.back()++;
+    return f;
+  };
+  std::mt19937 rng(4);
+  for (const int rate : {50, 100, 250, 333, 500})
+    for (const int ratio : {2, 4, 16})
+      for (const bool wide : {false, true})
+        for (const int lose : {0, 25}) { // % of the packets
+          const bool full = is_full(rate);
+          TheirRadio radio;
+          radio.full = full;
+          Answerer a("one");
+          a.rate(rate);
+          const auto lost = [&] { return static_cast<int>(rng() % 100) < lose; };
+          std::vector<crsf::Frame> said;
+          const size_t lengths[] = {8, 6, 15, 1, 2, 56, 11, 5}; // (whole frames of 12, 10, 19, 5, 6, 60, 15 and 9: also ones that just fill their pieces)
+          std::map<int, std::array<uint8_t, 13>> made;
+          struct Heard {
+            int at;
+            std::array<uint8_t, 13> b;
+          };
+          std::deque<Heard> on_its_way;
+          const int ahead = 3 + static_cast<int>(rng() % 4), late = 2;
+          const auto when = [](int k) { return 1000u + static_cast<unsigned>(k) * 100u; };
+          radio.pieces = 6, radio.now = 1;
+          bool turn = false;
+          for (int k = 0; k < 700 * ratio; k++) {
+            if (k % 10 == 0 && said.size() < std::size(lengths) && radio.got.size() == said.size())
+              said.push_back(good(0x21, lengths[said.size()], static_cast<uint8_t>(k))), a.say(said.back());
+            for (; !on_its_way.empty() && on_its_way.front().at + late <= k; on_its_way.pop_front())
+              a.heard(when(on_its_way.front().at), on_its_way.front().b.data(), static_cast<uint8_t>(on_its_way.front().at), ratio, wide);
+            if (const int n = k + ahead; n % ratio == 0) {
+              Packer::Packet p;
+              auto &b = made[n];
+              a.answer(when(n), n % 80, {-61, 93}, b.data(), p);
+              uint8_t back[13] = {0}; // as the chip sends it
+              std::vector<int> sy;
+              for (int i = 0; i < mode_for(rate)->payload_syms; i++)
+                sy.push_back(static_cast<int>(p[static_cast<size_t>(1 + i / 4)] >> (8 * (i % 4)) & 255));
+              int fixed = 0;
+              CHECK(bytes_from_symbols(sy.data(), *mode_for(rate), back, &fixed) && !fixed && std::equal(back, back + (full ? 13 : 8), b.begin()) && a.los()[p[0]] == 2398 + n % 80);
+            }
+            if (k % ratio == 0) {
+              if (made.count(k) && !lost())
+                radio.hear(made[k].data());
+              continue;
+            }
+            std::array<uint8_t, 13> b{};
+            turn = !turn;
+            if (turn && radio.now)
+              radio.data(b.data());
+            else if (full)
+              b[0] = static_cast<uint8_t>(radio.bit << 2);
+            else
+              b[6] = static_cast<uint8_t>((!wide || ratio < 8 || ((k & 7) + (k >> 3 & 1)) % 8 == 7 ? radio.bit : rng() & 1) << 6); // (elsewhere it is a switch's)
+            if (!lost())
+              on_its_way.push_back({k, b});
+          }
+          CHECK(radio.link.dbm1 == -61 && radio.link.dbm2 == -61 && radio.link.quality == 93 && radio.link.fits && radio.link.snr == 12);
+          CHECK((radio.told == std::vector<int>{1, 2, 3, 4, 5, 6}));
+          bool same = radio.got.size() == std::size(lengths);
+          for (size_t i = 0; same && i < said.size(); i++)
+            same = std::equal(said[i].begin() + 1, said[i].end(), radio.got[i].begin() + 1, radio.got[i].end());
+          CHECK(same && !radio.bad);
+          if (!same || radio.bad || radio.told.size() != 6)
+            std::printf("  at %d Hz 1:%d wide %d losing %d %%: %zu frames, %d bad, %zu pieces confirmed\n", rate, ratio, wide, lose, radio.got.size(), radio.bad, radio.told.size());
+        }
+  // The radio is switched off and on in the middle of a frame: it goes on with the next number 1
+  Teller t;
+  t.give(good(0x21, 20, 1));
+  uint8_t b[10];
+  CHECK(!t.wants(5)); // (how the bit is it does not know yet)
+  t.heard(1, false);
+  CHECK(t.wants(5) && t.say(5, b, 5) == 1 && !t.wants(6)); // (not again before it is known that it has not come)
+  t.heard(7, true);
+  CHECK(t.wants(8) && t.say(8, b, 5) == 2);
+  int number = 2;
+  uint64_t at = 9;
+  for (int i = 0; i < 30 && number != 1; i++, at += 2)
+    t.heard(at, true), number = t.say(at + 1, b, 5);
+  CHECK(number == 1);
+  // As loud as can be, or not to be heard: never a level that turns the radio's power down, nor one that is none
+  Answerer a("one");
+  a.rate(250);
+  Packer::Packet p;
+  uint8_t y[13];
+  crsf::Both l;
+  a.answer(1, 0, {3, 120}, y, p);
+  CHECK(link_of(y, false, l) && l.dbm1 == -10 && l.quality == 100);
+  a.answer(2, 0, {-150, 1}, y, p);
+  CHECK(link_of(y, false, l) && l.dbm1 == -127 && l.snr == -20);
+}
+
 static void test_said() { // the page's words for it
   using R = app::RadioClient;
   R::Flight f;
@@ -584,24 +725,37 @@ static void test_app() {
     app::App a(d + "/radio", d, d);
     app::Input in;
     a.begin();
-    CHECK(wait(a, in, "phrase one\nmodels none\nuart off\nsource usb\nstages 4\nrate 50\nanswers on\nmode rx\n"));
-    key(a, KEY_R); // (nothing to choose while receiving)
+    CHECK(wait(a, in, "phrase one\nmodels none\nuart off\nsource usb\nstages 4\nrate 50\nanswers on\nanswer off\nmode rx\n"));
+    key(a, KEY_R), key(a, KEY_V); // (nothing to choose while receiving)
+    // To answer the radio is to send: it is off at first, it is kept, and with it there is a power to choose. Each is a new start
+    CHECK(!app::Settings{}.answer);
+    key(a, KEY_T);
+    CHECK(wait(a, in, "stages 4\nrate 50\nanswers on\nanswer on\nmode rx\n"));
+    key(a, KEY_V);
+    CHECK(wait(a, in, "stages 8\nrate 50\nanswers on\nanswer on\nmode rx\n"));
+    app::Settings on;
+    on.load();
+    CHECK(on.answer && on.stages == 8);
+    key(a, KEY_V), key(a, KEY_V), key(a, KEY_V), key(a, KEY_T);
+    CHECK(wait(a, in, "stages 4\nrate 50\nanswers on\nanswer off\nmode rx\n"));
+    on = {}, on.load();
+    CHECK(!on.answer);
     key(a, KEY_TAB);
     CHECK(wait(a, in, "mode rx\nmode off\n"));
     for (const int rate : {100, 150, 250, 333, 500, 50, 100, 150, 250}) {
       key(a, KEY_R);
-      CHECK(wait(a, in, "rate " + std::to_string(rate) + "\nanswers on\n"));
+      CHECK(wait(a, in, "rate " + std::to_string(rate) + "\nanswers on\nanswer off\n"));
       app::Settings s;
       s.load();
       CHECK(s.rate == rate);
     }
     key(a, KEY_T);
-    CHECK(wait(a, in, "answers off\n"));
+    CHECK(wait(a, in, "answers off\nanswer off\n"));
     app::Settings kept;
     kept.load();
     CHECK(!kept.answers);
     key(a, KEY_T);
-    CHECK(wait(a, in, "answers on\n"));
+    CHECK(wait(a, in, "answers on\nanswer off\n"));
     a.draw(c);
     key(a, KEY_ENTER);
     CHECK(wait(a, in, "mode tx\n"));
@@ -744,6 +898,27 @@ static void test_heard() {
   CHECK(heard("state locked", 0.2) == "telemco.wav " && heard(low, 0.2).empty() && heard(high, 0.2) == "armed.wav " && heard(low, 0.2) == "disarm.wav ");
   CHECK(heard("link 250 40 1 1 0 0 0 -90 0 0", 1.4, 5) == "rssi_red.wav " && heard("link 250 100 1 1 0 0 0 -60 0 0", 0.2).empty());
   CHECK(heard("state searching", 0.2) == "telemko.wav " && heard("state locked", 0.2) == "telemok.wav ");
+  { // it answers: only as long as answers go out
+    app::RadioClient x;
+    const std::string f = d + "/says";
+    script(f, "cat " + f + ".txt; cat > /dev/null\n");
+    const auto after = [&](const std::string &l) {
+      std::ofstream(f + ".txt") << l;
+      x.stop(), x.answering = {}, x.start(f);
+      for (int i = 0; i < 40; i++, ::usleep(5000))
+        x.update();
+      return x.answering.why ? std::string(x.answering.why) : x.answering.on ? "on" : "off";
+    };
+    CHECK(after("state locked\nlink 250 100 9 9 64 0 0 -60 0 0\nanswering 0 0 40\n") == "off");
+    CHECK(after("state locked\nlink 250 100 9 9 64 0 0 -60 0 0\nanswering 0 0 40\nanswering 4 0 40\n") == "on");
+    CHECK(after("state locked\nlink 250 100 9 9 64 0 0 -60 0 0\nanswering 4 0 40\nanswering 4 0 40\n") == "off");
+    CHECK(after("state locked\nanswering 4 0 40\nanswering hot\n") == "chip too hot" && after("state locked\nanswering failed\nstate searching\n") == "off");
+  }
+  if (const char *png = std::getenv("SHOT_ANSWERS")) { // (a picture of the page)
+    key(KEY_T), heard("state searching", 0.1), a->draw(c), c.save_png(std::string(png) + "-1.png");
+    heard("state locked\nlink 250 100 2871 2874 64 0 14 -52 0 0\nanswering 1 0 40\nanswering 5 0 41", 0.1), heard(low, 0.5), a->draw(c), c.save_png(std::string(png) + "-2.png");
+    return;
+  }
   // Another phrase: the old link is not lost, and the next one is new
   key(KEY_P), key(KEY_T, 't'), key(KEY_ENTER);
   CHECK(heard(low, 0.1).empty() && heard("state searching", 0.2).empty() && heard("state locked", 0.2) == "telemco.wav ");
@@ -852,7 +1027,7 @@ static void test_heard() {
 
 int main() {
   std::signal(SIGPIPE, SIG_IGN); // (as the app has it)
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_pieces(), test_said(), test_ports(), test_keys(), test_ear(), test_app(), test_heard();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_pieces(), test_answers(), test_said(), test_ports(), test_keys(), test_ear(), test_app(), test_heard();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

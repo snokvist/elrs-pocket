@@ -6,6 +6,8 @@
 // packet that follows an armed one is on the air, or with HELD_AT=newest in the middle of handing it over, when only that one is there. HELD_AT=rate: before the
 // change to 50 Hz. HEAR="RATE CHANNELS SECONDS, .." (8, 12, 16; 0: "hybrid"): what it hears of a radio with the phrase "one"; one part after the other, at the same
 // rate as one link: the next sync packet of the hop order says that it is another number of channels.
+// RATIO: that radio leaves one slot in so many free, and what the program answers in them is said: "answer US CHANNEL RIGHT HEX", US: how long after the slot begins
+// (negative: before), RIGHT: 1 when it is on the slot's channel, whole, and lies between the radio's packets. "answer nowhere" for one that is in no such slot, "answer-after MS": so long after the last one, when the radio has gone. HEAR's other rates count too
 // ANSWER="QUALITY LEVEL SNR FROM TO PHRASE": a receiver with that phrase answers in the slots left out for it ("ear SLOT"), from so many seconds after the
 // first of them on, until then. Every second answer is about something else, the first one too.
 // FLIGHT="HEX,HEX,..": what its flight controller has said, one frame after the other; it goes on when the stick packets say that a piece
@@ -16,6 +18,7 @@
 // ANSWER_TURNS="A B": A answers, then B that do not come, and so on; each time it says one % less. WANDER: they come up to 0.04 ms earlier, each at another time. DEAF: at that answer slot it gets no samples.
 // HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -268,6 +271,13 @@ void send(uint32_t k) {
   armed = aux1;
 }
 
+struct Free { // a slot the radio leaves free
+  uint64_t at;
+  int channel;
+  const studio::elrs::Mode *m;
+};
+std::vector<Free> g_free;
+
 // 5 MS/s, I Q in 8 bits. On whatever channel the program listens: that it hops right shows elsewhere
 std::vector<int8_t> heard() {
   using namespace studio::elrs;
@@ -280,6 +290,7 @@ std::vector<int8_t> heard() {
   char comma;
   unsigned k = 0;
   bool second = false;
+  const int ratio = given("RATIO"), code = ratio ? 8 - std::countr_zero(static_cast<unsigned>(ratio)) : 0;
   std::map<std::string, std::vector<std::complex<float>>> made; // (most packets are the same)
   // The radio's Model Match in each of the parts, -1: off. A new one is said in sync packets at once, on whatever channel; what comes between
   // these is still the last one's: its switches, and as many channels as it had. Model 5 has AUX1 high, model 2 AUX2 low
@@ -309,7 +320,7 @@ std::vector<int8_t> heard() {
           b[at + j] = static_cast<uint8_t>(w >> (8 * j));
       };
       if ((seq[index] == kSyncChannel || spam) && (k % static_cast<unsigned>(m.hop_every) == 1 || k % static_cast<unsigned>(m.hop_every) == 2)) { // (two, as a radio that hears nobody)
-        const uint8_t s[7] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>((rate == 500 ? 4 : rate == 333 ? 5 : 8) << 4 | (channels == 16 || !channels)), uid[3], uid[4], static_cast<uint8_t>(uid[5] ^ (model < 0 ? 0 : ~model & 63))};
+        const uint8_t s[7] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>((rate == 500 ? 4 : rate == 333 ? 5 : rate == 250 ? 6 : rate == 50 ? 9 : 8) << 4 | code << 1 | (channels == 16 || !channels)), uid[3], uid[4], static_cast<uint8_t>(uid[5] ^ (model < 0 ? 0 : ~model & 63))};
         std::copy(s, s + 7, b), spam -= spam > 0;
       } else if (full) {
         const bool other = second && set != 8;
@@ -331,6 +342,10 @@ std::vector<int8_t> heard() {
       }
       const size_t at = out.size();
       out.resize(at + 2 * slot);
+      if (ratio && (k & 255) % static_cast<unsigned>(ratio) == 0) {
+        g_free.push_back({at / 2, seq[index], &m});
+        continue;
+      }
       for (size_t i = 0; i < std::min(slot, w.size()); i++)
         out[at + 2 * i] = static_cast<int8_t>(std::lround(40 * w[i].real())), out[at + 2 * i + 1] = static_cast<int8_t>(std::lround((mirrored ? -40 : 40) * w[i].imag()));
     }
@@ -499,7 +514,7 @@ void Cyw43Chip::put(uint32_t a, const void *d, size_t n) {
 }
 
 Cyw43Rx::~Cyw43Rx() { stop(); }
-void Cyw43Rx::start(const Cyw43Config &) { reset(), SAY("listen\n"), _running = true; }
+void Cyw43Rx::start(const Cyw43Config &, const Cyw43Answers *a) { reset(), SAY(a ? "listen and answer%s\n" : "listen%s\n", a && a->dry ? " dry" : ""), _running = true, _answers = a; }
 size_t Cyw43Rx::read(int8_t *b, size_t n) { // as fast as it comes from the air
   static const std::vector<int8_t> all = heard();
   static size_t at = 0;
@@ -516,4 +531,38 @@ void Cyw43Rx::stop() {
 bool Cyw43Rx::hop_at(uint64_t, int) { return true; }
 void Cyw43Rx::hop_now(int) {}
 void Cyw43Rx::set_gain(int) {}
+void Cyw43Rx::answers_head(const Cyw43TxHead &) {}
+bool Cyw43Rx::answer_at(uint64_t sample, const Cyw43TxPacket &p) {
+  using namespace studio::elrs;
+  _asked++;
+  if (!_answers)
+    return SAY("answer unasked\n"), true;
+  static const auto los = Packer("one").los();
+  for (const Free &f : g_free) {
+    const double us = (static_cast<double>(sample) - static_cast<double>(f.at)) / 5, burst = 1e6 * f.m->burst_s(), silence = f.m->slot_us - burst;
+    if (std::abs(us) > f.m->slot_us / 2.0)
+      continue;
+    std::vector<int> sy;
+    for (size_t i = 0; i < static_cast<size_t>(f.m->payload_syms); i++)
+      sy.push_back(static_cast<int>(p[1 + i / 4] >> (8 * (i % 4)) & 255));
+    uint8_t b[kFullBytes] = {0};
+    int fixed = 0;
+    const bool whole = bytes_from_symbols(sy.data(), *f.m, b, &fixed) && !fixed;
+    std::string hex;
+    for (int i = 0; i < f.m->bytes; i++) {
+      char h[3];
+      std::snprintf(h, sizeof h, "%02x", b[i]), hex += h;
+    }
+    SAY("answer %.0f %d %d %s\n", us, los.at(p[0]) - 2398, whole && los.at(p[0]) - 2398 == f.channel && us > 350 - silence && us + burst + 300 < f.m->slot_us, hex.c_str());
+    return true;
+  }
+  if (g_free.empty() || sample < g_free.back().at)
+    return SAY("answer nowhere\n"), true;
+  return SAY("answer-after %.0f\n", static_cast<double>(sample - g_free.back().at) / 5e3), true;
+}
+Cyw43Rx::Stats Cyw43Rx::stats() {
+  Stats s;
+  s.sent = _asked, s.temp = given("HOT") ? 90 : 40;
+  return s;
+}
 } // namespace wsdr

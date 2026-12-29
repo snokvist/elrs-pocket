@@ -7,12 +7,12 @@ cd "$(dirname "$0")"
 C=${CROSS:-arm-linux-gnueabihf-}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-"${C}gcc" -mcpu=cortex-m3 -mthumb -mfloat-abi=soft -O2 -Wall -ffreestanding -fno-builtin -fno-jump-tables -nostdlib -c stream.c -o "$T/stream.o"
+"${C}gcc" -mcpu=cortex-m3 -mthumb -mfloat-abi=soft -Os -Wall -Wno-misleading-indentation -ffreestanding -fno-builtin -fno-jump-tables -nostdlib -c stream.c -o "$T/stream.o"
 "${C}ld" -e entry -T link.ld -o "$T/stream.elf" "$T/stream.o"
 "${C}objcopy" -O binary "$T/stream.elf" "$T/stream.bin"
 "${C}gcc" -mcpu=cortex-m3 -mthumb -mfloat-abi=soft -c hook.S -o "$T/hook.o"
 "${C}objcopy" -O binary -j .text "$T/hook.o" "$T/hook.bin"
-[ "$(stat -c %s "$T/stream.bin")" -le 4096 ] || { echo "stream.bin is over its 4 KiB"; exit 1; }
+[ "$(stat -c %s "$T/stream.bin")" -le 5888 ] || { echo "stream.bin is over its 5888 bytes: the hook comes after it"; exit 1; }
 for s in 2 3 4 5; do python3 ddc.py $s > "$T/ddc.psm"; python3 psm.py "$T/ddc.psm" -o "$T/ddc$s.bin" > /dev/null; done
 python3 ddc.py 5 count > "$T/ddc.psm"; python3 psm.py "$T/ddc.psm" -o "$T/count.bin" > /dev/null
 python3 - "$T" > "$T/out.h" <<'P'
