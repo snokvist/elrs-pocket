@@ -38,6 +38,7 @@
 #include <vector>
 
 #include <poll.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
@@ -91,6 +92,7 @@ void as_others() {
 }
 void no_waiting() { // no memory that has to be fetched first, and no CPU that has to wake up from deep sleep
   ::mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT);
+  ::mallopt(M_TRIM_THRESHOLD, 1 << 28), ::mallopt(M_MMAP_THRESHOLD, 1 << 25); // what is freed stays ours: to get it anew can take milliseconds
   static const int fd = ::open("/dev/cpu_dma_latency", O_WRONLY | O_CLOEXEC); // (as long as it is open)
   const int32_t us = 0;
   if (fd >= 0 && ::write(fd, &us, sizeof us) < 0)
@@ -168,14 +170,16 @@ class Reader {
 public:
   explicit Reader(wsdr::Cyw43Rx &rx) : _t([this, &rx] {
     before_others(kSamples);
+    std::vector<int8_t> room(32768); // the driver waits for 8192, 0.8 ms, and gives more only once behind: each read takes nearly as long, so nothing else catches up
     try {
       while (!_stop) {
-        std::vector<int8_t> b(8192); // (0.8 ms: the driver waits for no less)
-        b.resize(rx.read(b.data(), b.size()));
+        const size_t n = rx.read(room.data(), room.size());
         std::lock_guard<std::mutex> l(_m);
         if (_held > 20000000) // (2 s)
           throw std::runtime_error("this CPU does not keep up");
-        _held += b.size(), _q.push_back(std::move(b)), _cv.notify_one();
+        for (size_t i = 0; i < n; i += 8192) // (the follower gets no more at once than it always has)
+          _q.emplace_back(room.begin() + static_cast<long>(i), room.begin() + static_cast<long>(std::min(n, i + 8192)));
+        _held += n, _cv.notify_one();
       }
     } catch (const std::exception &e) {
       std::lock_guard<std::mutex> l(_m);
