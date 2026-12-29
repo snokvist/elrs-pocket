@@ -229,6 +229,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   const auto wanted = [](int model) { return model < 0 || g_models >> model & 1; }; // (Model Match is off: as a receiver that is set to no model)
   std::string state = "searching";
   int from = -1, told_model = -2; // whose packets unpack has had; what has been said
+  int old = 0; // so many packets may still be the last model's: a radio says the new one in three sync packets at once, before its sticks have changed
   Follower::Slot last;
   while (on(Doing::Rx, turn)) {
     const auto b = reader.next();
@@ -248,10 +249,12 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
       if (!s.ok)
         continue;
       last = s;
-      if (s.model != from || !wanted(s.model)) // (no switch of one model may go on in another's)
-        unpack.forget(), from = s.model;
-      if (!wanted(s.model))
+      if (s.model != from)
+        from = s.model, old = 12;
+      if (old || !wanted(s.model)) { // (no switch of one model may go on in another's)
+        unpack.forget(), old -= old && s.type != kSync;
         continue;
+      }
       if (s.type == kSync)
         unpack.sync(st.switches);
       crsf::Channels ch;

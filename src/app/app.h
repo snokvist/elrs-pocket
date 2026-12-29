@@ -63,6 +63,9 @@ private:
   std::string _command, _shots, _typed, _line;
   bool _typing = false, _ended = false, _unsaved = false; // _unsaved: the settings; the card can be slow, and while it sends nothing may wait for it
   double _t = 0, _esc = -10, _told = 0;
+  int _model = -1;       // the radio's model and state, as they have been since _model_at
+  std::string _state;
+  double _model_at = 0;
 
   bool sending() const { return _page == Page::Tx && _radio.running() && _radio.state != "off" && _radio.error.empty(); }
   void go(Page p);

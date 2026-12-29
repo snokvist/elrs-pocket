@@ -236,6 +236,8 @@ void App::key(const Press &p, Canvas &c) {
   case KEY_A: // this model's sticks: yes, or not any more
     if (_page != Page::Rx || _radio.model < 0 || (_radio.state != "other" && _radio.state != "locked"))
       return;
+    if (_t - _model_at < 0.7) // (who presses it now has seen another one)
+      return _toast.show("the model has just changed: look again");
     _set.models ^= uint64_t{1} << _radio.model;
     _radio.tell(_set.models_line());
     return save();
@@ -289,6 +291,8 @@ void App::hear(double dt) {
 void App::step(const Input &in, double dt) {
   _t += dt;
   _radio.update();
+  if (_radio.model != _model || _radio.state != _state)
+    _model = _radio.model, _state = _radio.state, _model_at = _t;
   hear(dt);
   if (_unsaved && !sending())
     save();

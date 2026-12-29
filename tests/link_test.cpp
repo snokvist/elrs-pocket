@@ -712,7 +712,7 @@ static void test_heard() {
   std::filesystem::create_directories(d + "/.config/elrs-pocket");
   script(d + "/sudo", "shift; exec \"$@\"\n");
   script(d + "/pw-play", "echo \"${1##*/}\" >> " + d + "/heard\n");
-  script(d + "/radio", "cat " + say + " &\nwhile read -r l; do :; done\nkill $!\ngrep sound " + set + " > " + d + "/then\n");
+  script(d + "/radio", "cat " + say + " &\nwhile read -r l; do echo \"$l\" >> " + d + "/told; done\nkill $!\ngrep sound " + set + " > " + d + "/then\n");
   CHECK(::mkfifo(say.c_str(), 0600) == 0);
   const int w = ::open(say.c_str(), O_RDWR | O_CLOEXEC);
   ::setenv("HOME", d.c_str(), 1), ::setenv("PATH", (d + ":" + path).c_str(), 1);
@@ -749,25 +749,45 @@ static void test_heard() {
   CHECK(heard(low, 0.1).empty() && heard("state searching", 0.2).empty() && heard("state locked", 0.2) == "telemco.wav ");
   key(KEY_P), key(KEY_T, 't'), key(KEY_ENTER); // (the same when all of it comes at once: held up meanwhile)
   CHECK(heard("state searching\nstate locked", 0.2) == "telemco.wav " && heard("state searching", 0.2) == "telemko.wav ");
-  // The radio changes to another model: as if the link were lost, nothing of its sticks to see; A accepts it, and A again no more
+  // The radio changes to another model: as if the link were lost, nothing of its sticks to see; A accepts it, and A again no more. The radio program is told at once
   const auto kept = [] { app::Settings s; return s.load(), s.models; };
-  CHECK(heard("model none\nstate locked", 0.2) == "telemok.wav " && heard(low, 0.1).empty());
+  const auto told = [&](const std::string &end) { // the last lines
+    std::string t;
+    for (int i = 0; i < 100; i++, ::usleep(5000))
+      if (t = text_of(d + "/told"); t.size() >= end.size() && t.compare(t.size() - end.size(), end.size(), end) == 0)
+        return true;
+    return false;
+  };
+  CHECK(heard("model none\nstate locked", 0.2) == "telemok.wav " && heard(high, 0.8) == "armed.wav ");
   key(KEY_A); // (Model Match is off: nothing to accept)
   CHECK(!kept());
-  CHECK(heard("model 5\nstate other", 0.2) == "telemko.wav " && heard("link 250 100 1 1 0 0 0 -60 0 0", 0.2).empty());
+  CHECK(heard("model 5\nstate other", 0.2) == "telemko.wav ");
+  key(KEY_A); // (too soon: who presses it now has seen something else)
+  CHECK(!kept() && heard("link 250 100 1 1 0 0 0 -60 0 0", 0.7).empty());
   if (const char *png = std::getenv("SHOT_OTHER"))
     CHECK((a->draw(c), c.save_png(png)));
   key(KEY_A);
-  CHECK(kept() == 1 << 5 && heard("state locked", 0.2) == "telemok.wav " && heard(high, 0.2) == "armed.wav " && heard(low, 0.2) == "disarm.wav ");
+  CHECK(kept() == 1 << 5 && told("\nmodels 5\n") && heard("state locked", 0.2) == "telemok.wav "); // (what was armed is the last model's: not said again)
+  CHECK(heard(high, 0.2) == "armed.wav " && heard(low, 0.5) == "disarm.wav ");
   if (const char *png = std::getenv("SHOT_ACCEPTED"))
     CHECK((a->draw(c), c.save_png(png)));
-  CHECK(heard("model 62\nstate other", 0.2) == "telemko.wav ");
+  CHECK(heard("model 7", 0.05).empty()); // meant for 5, but the radio has just changed (7 had been accepted, say)
   key(KEY_A);
-  CHECK(kept() == (uint64_t{1} << 62 | 1 << 5));
-  key(KEY_A), key(KEY_P), key(KEY_T, 't'), key(KEY_ENTER); // the same phrase: kept
   CHECK(kept() == 1 << 5);
-  key(KEY_P), key(KEY_T, 'u'), key(KEY_ENTER); // another one: none
-  CHECK(!kept() && heard("state searching", 0.2).empty());
+  CHECK(heard("model 62\nstate other", 0.8) == "telemko.wav ");
+  key(KEY_A);
+  CHECK(kept() == (uint64_t{1} << 62 | 1 << 5) && told("\nmodels 5 62\n"));
+  key(KEY_A);
+  CHECK(told("\nmodels 5\n"));
+  key(KEY_P), key(KEY_T, 't'), key(KEY_ENTER); // the same phrase: kept
+  CHECK(kept() == 1 << 5 && told("\nmode off\nphrase t\nmodels 5\nmode rx\n"));
+  CHECK(heard("state searching\nmodel 9\nstate other", 0.8).empty());
+  key(KEY_P), key(KEY_T, 'u'), key(KEY_ENTER); // another one: none, and the old link's model is not taken for its
+  CHECK(!kept() && told("\nmode off\nphrase u\nmodels none\nmode rx\n"));
+  key(KEY_A);
+  CHECK(!kept() && heard("state searching", 0.8).empty());
+  key(KEY_A); // (no link: no model)
+  CHECK(!kept());
   // What waits to be said is not said on the other page; what is being said goes on
   script(d + "/pw-play", "trap 'echo cut >> " + d + "/heard; exit' TERM\necho \"${1##*/}\" >> " + d + "/heard\nsleep 0.3 &\nwait\n");
   heard("state locked", 0.05), heard(high, 0.1), key(KEY_TAB);

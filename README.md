@@ -50,7 +50,7 @@ With it on, the radio says which model its sticks are for, and a receiver that i
 
 - **RECEIVE** shows "OTHER MODEL" and the model's number (EdgeTX's "receiver number"), and no channels go out; the link statistics say quality 0, as without a link. **A** accepts the
   model, and is kept with the phrase; A again takes it back. The radio can change its model at any time: it counts from its next sync packet on.
-- With Model Match off, all is handed on. Model 63 looks the same as "off": ExpressLRS sends the same for both.
+- With Model Match off, all is handed on, also after a model has been accepted (a receiver that is set to a model would hand nothing on then). Model 63 looks the same as "off": ExpressLRS sends the same for both.
 - **TRANSMIT** sends as with Model Match off. A receiver that has been set to a model hears that, and hands nothing on: "heard OTHER MODEL". Switch Model Match off in the
   radio's ExpressLRS menu while that receiver is connected to it: this takes the number out of the receiver.
 

@@ -250,8 +250,13 @@ def hears(name, hear, secs, want):
     r.end()
 
 
-def models(name, hear, models, wanted, secs, state, least, later=None):
-    # the radio's Model Match: which models' channels are handed on. Model 5's say armed, the others' do not. state: what the app is told, one after another
+def all_near(c, want):
+    return all(b is None or abs(a - b) < 9 for a, b in zip(c, want))
+
+
+def models(name, hear, models, wanted, secs, state, least, later=None, only=None):
+    # the radio's Model Match: which models' channels are handed on. Model 5's say armed, the others' do not. state: what the app is told, one after another.
+    # only: the channels from the fifth on that there may be, whole: nothing of one model in another's
     r = Radio(name, HEAR=hear, MODELS=models)
     r.say("source keys", f"models {wanted}", "mode rx")
     r.feed(None, secs)
@@ -261,7 +266,11 @@ def models(name, hear, models, wanted, secs, state, least, later=None):
     says = [" ".join([l[0]] + l[1:]) for _, l in r.log if l and l[0] in ("state", "model") and l[1] != "off"]  # ("off": only if it was quicker than the order)
     r.check(says == ["state searching"] + state, f"it says {says}")
     for port in (r.back, r.other):
-        ch = [int.from_bytes(f[3:25], "little") >> 44 & 2047 for f in frames(port.replace(b"\xee\x18", b"\xc8\x18"), 0x16)]
+        got = [[int.from_bytes(f[3:25], "little") >> 11 * i & 2047 for i in range(16)] for f in frames(port.replace(b"\xee\x18", b"\xc8\x18"), 0x16)]
+        ch = [c[4] for c in got]
+        odd = [c[4:] for c in got if only and not any(all_near(c[4:], o) for o in only)]
+        r.check(not odd, f"{len(odd)} frames are neither model's: {odd[:2]}")
+        r.check(not only or all_near(got[0][4:], only[0]) and all_near(got[-1][4:], only[-1]), "not the first model's, then the second's")
         r.check(least <= len(ch) and (least or not ch), f"{len(ch)} frames with channels")
         r.check("5" in f"{wanted} {later}".split() or all(c < 992 for c in ch), f"armed {sum(c > 992 for c in ch)} times by a model that is not wanted")
         if least and "5" in str(later or wanted).split():
@@ -277,6 +286,10 @@ L8 = [191, 1800, 904, 1000, 1104, 191, 191, 191, 992, 992, 1792, None]
 L12 = [191, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 992, 1792, None]
 L16 = [192, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 1600, 1704, 1752]
 HYBRID = [191, 1792, 191, 191, 191, 191, 191, 191, 992, 992, 1792, None]
+
+
+A5 = lambda l: [1792] + l[1:]  # model 5's: AUX1 is high
+A2 = lambda l: l[:1] + [191] + l[2:]  # model 2's: AUX2 is low
 
 
 RATIO = {50: 16, 100: 32, 150: 32, 250: 64, 333: 128, 500: 128}
@@ -696,6 +709,10 @@ tests += [lambda a=a: models(*a) for a in (
     ("the model that is wanted", "500 0 2.5", "5", "3 5", 4, ["model 5", "state locked"], 700), ("Model Match off", "500 0 2.5", "-1", "3", 4, OURS, 700),
     ("another model meanwhile", "500 0 1.5, 500 0 1.5, 500 0 1.5", "-1 5 -1", "none", 6, OURS + OTHER + OURS, 700),
     ("another model meanwhile, 333 Hz", "333 12 1.5, 333 12 1.5, 333 12 1.5", "-1 5 -1", "none", 6, OURS + OTHER + OURS, 600),
+    ("one that is wanted, then another", "500 0 1.5, 500 0 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 700, None, [A5(HYBRID), A2(HYBRID)]),
+    ("16 channels, then another with 8", "333 16 1.5, 333 8 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L16), A2(L8)]),
+    ("8 channels, then another with 16", "333 8 1.5, 333 16 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L8), A2(L16)]),
+    ("12 channels, then another with 12", "333 12 1.5, 333 12 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L12), A2(L12)]),
     ("accepted meanwhile", "500 0 4.5", "5", "none", 3, OTHER + ["state locked"], 200, "5"), ("no more accepted", "500 0 5", "2", "2", 3, ["model 2", "state locked", "state other"], 150, "none"))]
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
 tests += [lambda a=a: flight(*a) for a in ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 4, 5, 0), (333, 4, 1, 3))]
