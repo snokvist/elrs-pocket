@@ -250,10 +250,60 @@ def hears(name, hear, secs, want):
     r.end()
 
 
+def all_near(c, want):
+    return all(b is None or abs(a - b) < 9 for a, b in zip(c, want))
+
+
+def models_new_phrase():
+    # another phrase, and no model accepted for it: nothing more is said of the old link, or its model could be accepted for the new one
+    r = Radio("another phrase while linked to a model", start=1, HEAR="500 0 6", MODELS="5")
+    r.say("source keys", "models 5", "mode rx")
+    r.feed(None, 3)
+    r.check(["locked"] in [a for _, a in r.lines("state")], "no link")
+    n = len(r.log)
+    r.say("mode off", "phrase two", "models none", "mode rx")
+    r.feed(None, 1.5)
+    said = [l for _, l in r.log[n:] if l and (l[0] == "model" or l == ["state", "other"] or l == ["state", "locked"])]
+    r.check(not said, f"said of the old link: {said}")
+    r.end()
+
+
+def models(name, hear, models, wanted, secs, state, least, later=None, only=None):
+    # the radio's Model Match: which models' channels are handed on. Model 5's say armed, the others' do not. state: what the app is told, one after another.
+    # only: the channels from the fifth on that there may be, whole: nothing of one model in another's
+    r = Radio(name, HEAR=hear, MODELS=models)
+    r.say("source keys", f"models {wanted}", "mode rx")
+    r.feed(None, secs)
+    if later:
+        r.say(f"models {later}")
+        r.feed(None, 1)
+    says = [" ".join([l[0]] + l[1:]) for _, l in r.log if l and l[0] in ("state", "model") and l[1] != "off"]  # ("off": only if it was quicker than the order)
+    r.check(says == ["state searching"] + state, f"it says {says}")
+    for port in (r.back, r.other):
+        got = [[int.from_bytes(f[3:25], "little") >> 11 * i & 2047 for i in range(16)] for f in frames(port.replace(b"\xee\x18", b"\xc8\x18"), 0x16)]
+        ch = [c[4] for c in got]
+        odd = [c[4:] for c in got if only and not any(all_near(c[4:], o) for o in only)]
+        r.check(not odd, f"{len(odd)} frames are neither model's: {odd[:2]}")
+        r.check(not only or all_near(got[0][4:], only[0]) and all_near(got[-1][4:], only[-1]), "not the first model's, then the second's")
+        r.check(least <= len(ch) and (least or not ch), f"{len(ch)} frames with channels")
+        r.check("5" in f"{wanted} {later}".split() or all(c < 992 for c in ch), f"armed {sum(c > 992 for c in ch)} times by a model that is not wanted")
+        if least and "5" in str(later or wanted).split():
+            r.check(any(c > 992 for c in ch), "never armed by the model that is wanted")
+    shown = [int(l[4]) for _, l in r.lines("ch")]
+    r.check(bool(shown) == bool(least) and ("5" in f"{wanted} {later}".split() or all(c < 992 for c in shown)), "the app is shown its channels")
+    told = {f[5] for f in frames(r.back, 0x14)}  # link statistics: the quality
+    r.check(told == ({0} if not least else {0} | told) and (not least or max(told) > 90), f"the quality is said to be {told}")
+    r.end()
+
+
 L8 = [191, 1800, 904, 1000, 1104, 191, 191, 191, 992, 992, 1792, None]
 L12 = [191, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 992, 1792, None]
 L16 = [192, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 1600, 1704, 1752]
 HYBRID = [191, 1792, 191, 191, 191, 191, 191, 191, 992, 992, 1792, None]
+
+
+A5 = lambda l: [1792] + l[1:]  # model 5's: AUX1 is high
+A2 = lambda l: l[:1] + [191] + l[2:]  # model 2's: AUX2 is low
 
 
 RATIO = {50: 16, 100: 32, 150: 32, 250: 64, 333: 128, 500: 128}
@@ -310,6 +360,17 @@ def answered(rate, gone=False, phrase="one", off=False):
     if gone: # 1.5 s of answers; when five have not come it is known to be away
         r.check(len(got) < (1.5 + 5 * ratio / rate + 0.4) / 0.24, f"{len(got)} frames, though the receiver is away")
     r.end()
+
+
+def unfit(rate):
+    # a receiver that is set to a model answers, and says that it hands nothing on
+    for more, want in (({"UNFIT": "1"}, "0"), ({}, "1")):
+        r = Radio(f"a receiver that is {'not ' if more else ''}for this model, {rate} Hz", ANSWER="93 -61 7 0 99 one", **more)
+        r.say(f"rate {rate}", "mode tx")
+        r.feed(SAFE, 3.5)
+        says = [a for _, a in r.lines("back") if a[0] != "none"]
+        r.check(says and all(a[8:] == [want] for a in says), f"the app is told {says[-2:]}")
+        r.end()
 
 
 def answers_missing(rate, yes, no):
@@ -656,8 +717,20 @@ tests += [lambda a=a: hears(*a) for a in (
     ("hears 8 channels", "333 8 2.5", 4, [(L8, 700)]), ("hears 12", "333 12 2.5", 4, [(L12, 700)]), ("hears 16", "333 16 2.5", 4, [(L16, 700)]), ("hears 100 Hz", "100 16 5", 7, [(L16, 420)]),
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
+OTHER, OURS = ["model 5", "state other"], ["model none", "state locked"]
+tests += [models_new_phrase] + [lambda a=a: models(*a) for a in (
+    ("another model", "500 0 2.5", "5", "none", 4, OTHER, 0), ("another model, 333 Hz", "333 8 2.5", "5", "3 62", 4, OTHER, 0),
+    ("the model that is wanted", "500 0 2.5", "5", "3 5", 4, ["model 5", "state locked"], 700), ("Model Match off", "500 0 2.5", "-1", "3", 4, OURS, 700),
+    ("another model meanwhile", "500 0 1.5, 500 0 1.5, 500 0 1.5", "-1 5 -1", "none", 6, OURS + OTHER + OURS, 700),
+    ("another model meanwhile, 333 Hz", "333 12 1.5, 333 12 1.5, 333 12 1.5", "-1 5 -1", "none", 6, OURS + OTHER + OURS, 600),
+    ("one that is wanted, then another", "500 0 1.5, 500 0 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 700, None, [A5(HYBRID), A2(HYBRID)]),
+    ("16 channels, then another with 8", "333 16 1.5, 333 8 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L16), A2(L8)]),
+    ("8 channels, then another with 16", "333 8 1.5, 333 16 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L8), A2(L16)]),
+    ("12 channels, then another with 12", "333 12 1.5, 333 12 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L12), A2(L12)]),
+    ("accepted meanwhile", "500 0 4.5", "5", "none", 3, OTHER + ["state locked"], 200, "5"), ("no more accepted", "500 0 5", "2", "2", 3, ["model 2", "state locked", "state other"], 150, "none"))]
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
 tests += [lambda a=a: flight(*a) for a in ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 4, 5, 0), (333, 4, 1, 3))]
+tests += [lambda q=q: unfit(q) for q in (333, 500)]
 tests += [deaf, loud, flight_other_size, lambda: not_ours("a short burst", 14, BURST="1700"), lambda: not_ours("somebody loud", 14, OTHER="1", ANSWER_TURNS="3 2", LOUD="-9")]
 tests += [lambda q=q: bit_stays(q) for q in (250, 333, 500)]
 tests += [lambda q=q: echoed_sticks(q) for q in (250, 500)] + [lambda a=a: flight(*a, HELD_AT="turn", HELD_UP="25") for a in ((250, 4, 5, 0), (500, 8, 5, 0), (333, 8, 5, 0))]

@@ -107,7 +107,7 @@ bool link_of(const uint8_t *b, bool full, Both &out) {
     from_full(b, z), b = z; // (as one of 8 bytes has it)
   if ((b[0] & 3) != kTelemetry || (b[1] & 3) != 1)
     return false;
-  out.dbm1 = -(b[2] & 127), out.antenna = b[2] >> 7, out.dbm2 = -(b[3] & 127), out.quality = b[4] & 127, out.snr = static_cast<int8_t>(b[5]) / 4;
+  out.dbm1 = -(b[2] & 127), out.antenna = b[2] >> 7, out.dbm2 = -(b[3] & 127), out.fits = b[3] >> 7, out.quality = b[4] & 127, out.snr = static_cast<int8_t>(b[5]) / 4;
   return true;
 }
 

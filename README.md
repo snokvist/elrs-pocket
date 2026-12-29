@@ -24,6 +24,7 @@ The board has no Wi-Fi while the app runs; it comes back some 5 s after. The fir
 | U, B | the UART on or off; its baud rate (420000, 400000, 115200, 921600) |
 | M | sounds on or off, while it sends too |
 | Esc Esc | leave |
+| A | RECEIVE, when the radio's Model Match is on: accept this model's sticks, or no more |
 | Fn+P | a picture of the screen, into the home folder |
 | **TRANSMIT** | |
 | O | where the sticks come from: keys, USB, UART |
@@ -42,6 +43,16 @@ With the sticks from the keys, while it sends:
 | Enter, held for a second, throttle at 0 | **armed** (AUX1) |
 | Space | **disarmed, throttle at 0, at once** |
 | 2 3 4 | AUX2, AUX3, AUX4 |
+
+## Model Match
+
+With it on, the radio says which model its sticks are for, and a receiver that is set to another one hands nothing on. So does this:
+
+- **RECEIVE** shows "OTHER MODEL" and the model's number (EdgeTX's "receiver number"), and no channels go out; the link statistics say quality 0, as without a link. **A** accepts the
+  model, and is kept with the phrase; A again takes it back. The radio can change its model at any time: it counts from its next sync packet on.
+- With Model Match off, all is handed on, also after a model has been accepted (a receiver that is set to a model would hand nothing on then). Model 63 looks the same as "off": ExpressLRS sends the same for both.
+- **TRANSMIT** sends as with Model Match off. A receiver that has been set to a model hears that, and hands nothing on: "heard OTHER MODEL". Switch Model Match off in the
+  radio's ExpressLRS menu while that receiver is connected to it: this takes the number out of the receiver.
 
 ## Sounds
 
@@ -147,9 +158,10 @@ CRSF, 8N1, both directions, the same on both.
 | TRANSMIT at 100 and 333 Hz to a real ExpressLRS receiver | 64 of 75 jumps of a stick; the 11 others: 10 came before it had the link (once it took 5.3 s), 1 not cleared up. Armed four times at each, disarmed each time |
 | Flight data: a computer in the place of a flight controller at the receiver's USB port | at all six rates each frame as it was said, 1 to 2.5 s old (medians) |
 | Telemetry from a receiver in the same room | read at all six rates, the first 0.5 to 2.5 s after it began to send; the quality it reports: 99 to 100 % |
+| RECEIVE from a real radio with Model Match on, at 100 and 250 Hz (2026-12-29) | the link comes by itself, "OTHER MODEL" with the right number, no stick handed on before A; then 2568 of 2569 packets; remembered after a restart; another model, with another rate, and back: right |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
-**Not tried yet:** RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
+**Not tried yet:** TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
 nothing at the other end, not cleared up yet); timing frames with a real EdgeTX radio; a phrase whose chirps are mirrored (every second one) with a real receiver; range, long runs.
 
 ## Building

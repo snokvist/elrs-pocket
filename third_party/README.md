@@ -4,7 +4,7 @@ Copies, so that this repository builds by itself. Nothing is fetched.
 
 | Folder | From | Commit | |
 |---|---|---|---|
-| `fpvnow/` | [snokvist/fpvNOW](https://github.com/snokvist/fpvNOW) | `7d606b24` | The ExpressLRS decoder and the hop follower, unchanged. (That commit is in fpvNOW's main since PR #79.) GPL-2.0-only |
+| `fpvnow/` | [snokvist/fpvNOW](https://github.com/snokvist/fpvNOW) | `3f2e4d36` | The ExpressLRS decoder and the hop follower, unchanged. GPL-2.0-only |
 | `edgetx-sounds/` | [EdgeTX/edgetx-sdcard-sounds](https://github.com/EdgeTX/edgetx-sdcard-sounds), `SOUNDS/en` | `dee92eb5` | Nine of its words. Changed here on 2026-12-28: the silence before and after them cut off, and written as 16-bit WAV at 16 kHz. GPL-2.0 |
 | `../chip/` | [snokvist/waybeam-sdr](https://github.com/snokvist/waybeam-sdr), `cypress/` and `src/cyw43*` | `95ff7b69` | The Wi-Fi chip's driver patch, programs and scripts. Since then changed here: one class for the way to the chip, and the transmitter's sender in C++. GPL-2.0-only; the driver patch ISC; from [cyw43-fun](https://github.com/MakerClassCZ/cyw43-fun): MIT, `../chip/firmware/LICENSE.cyw43-fun` |
 | `../src/app/fb.*`, `lease.*`, `font_data.h` | [snokvist/wsdr-pocket](https://github.com/snokvist/wsdr-pocket) | `c175d95` | The screen. GPL-2.0-only; the font is Terminus, SIL Open Font License 1.1 |
