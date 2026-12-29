@@ -158,9 +158,10 @@ CRSF, 8N1, both directions, the same on both.
 | TRANSMIT at 100 and 333 Hz to a real ExpressLRS receiver | 64 of 75 jumps of a stick; the 11 others: 10 came before it had the link (once it took 5.3 s), 1 not cleared up. Armed four times at each, disarmed each time |
 | Flight data: a computer in the place of a flight controller at the receiver's USB port | at all six rates each frame as it was said, 1 to 2.5 s old (medians) |
 | Telemetry from a receiver in the same room | read at all six rates, the first 0.5 to 2.5 s after it began to send; the quality it reports: 99 to 100 % |
+| RECEIVE from a real radio with Model Match on, at 100 and 250 Hz (2026-12-29) | the link comes by itself, "OTHER MODEL" with the right number, no stick handed on before A; then 2568 of 2569 packets; remembered after a restart; another model, with another rate, and back: right |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
-**Not tried yet:** Model Match with a real radio and a real receiver (on made signals only); RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
+**Not tried yet:** TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
 nothing at the other end, not cleared up yet); timing frames with a real EdgeTX radio; a phrase whose chirps are mirrored (every second one) with a real receiver; range, long runs.
 
 ## Building
