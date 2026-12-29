@@ -54,7 +54,7 @@ bool SerialPort::send(const crsf::Frame &f) {
   return n == static_cast<ssize_t>(f.size());
 }
 
-bool SerialPort::read(crsf::Channels &c) {
+bool SerialPort::read(crsf::Channels &c, std::vector<crsf::Frame> &says) {
   uint8_t b[512];
   bool any = false;
   int waiting;
@@ -70,7 +70,7 @@ bool SerialPort::read(crsf::Channels &c) {
         _error = std::strerror(errno), shut();
       break;
     }
-    any |= _in.feed(b, static_cast<size_t>(n), c);
+    any |= _in.feed(b, static_cast<size_t>(n), c, &says);
   }
   return any;
 }
@@ -156,9 +156,23 @@ void Ports::poll() {
 
 void Ports::read() {
   std::lock_guard<std::mutex> l(_m);
+  std::vector<crsf::Frame> says;
   for (int w : {Usb, Uart})
-    if (_port[w].read(_in[w]))
+    if (_port[w].read(_in[w], says))
       _at[w] = now_s();
+  for (auto &f : says) {
+    if (_says.size() >= 16)
+      _says.pop_front();
+    _says.push_back(std::move(f));
+  }
+}
+
+bool Ports::says(crsf::Frame &f) {
+  std::lock_guard<std::mutex> l(_m);
+  if (_says.empty())
+    return false;
+  f = std::move(_says.front()), _says.pop_front();
+  return true;
 }
 
 bool Ports::newest(Which w, double max_age, crsf::Channels &c) {

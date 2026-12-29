@@ -254,6 +254,37 @@ def all_near(c, want):
     return all(b is None or abs(a - b) < 9 for a, b in zip(c, want))
 
 
+def answers(name, hear, ratio, secs, least, order="on", models="-1", wanted="none", says=(), stop=False):
+    # the receiver answers the radio: in each slot left free, on its channel, between its packets; and in no other. says: frames from a flight controller, at the UART
+    r = Radio(name, HEAR=hear, RATIO=str(ratio), MODELS=models)
+    r.say("source keys", f"models {wanted}", f"answer {order}", "mode rx")
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        r.feed(says[0] if says else None, 0.1, r.uart)
+    if stop:
+        r.say("mode off")
+        r.feed(None, 0.3)
+    got = r.lines("answer")
+    r.check(bool(r.lines("answering")) == (order == "on" and models in ("-1", wanted)), f"it says {r.lines('answering')[:2]}")
+    after = [float(a[0]) for _, a in r.lines("answer-after")]
+    r.check(not after or max(after) < 600, f"it goes on for {max(after or [0])} ms after the radio's last packet")
+    r.check(not [a for _, a in got if len(a) < 4], "an answer in no free slot, or none was asked for")
+    good = [a for _, a in got if len(a) == 4]
+    wrong = [a for a in good if a[2] != "1"]
+    r.check(not wrong, f"{len(wrong)} of {len(good)} on another channel, or into the radio's packets: {wrong[:3]}")
+    r.check(least <= len(good) and (least or not good), f"{len(good)} answers")
+    full = good and len(good[0][3]) == 26
+    b = [bytes.fromhex(a[3]) for a in good]
+    r.check(all(x[0] & 3 == 3 for x in b), "one that is no answer")
+    stats = [x[1:5] if full else x[2:6] for x in b if (x[0] & 4 if full else x[1] & 3 == 1)]
+    r.check(not least or (stats and all(20 < s[0] < 100 and s[1] == s[0] | 128 and s[2] <= 100 for s in stats) and stats[-1][2] > 90), f"it says {[s.hex() for s in stats[::9]]}")
+    if says:  # (this radio never says that a piece has come: always the first one, or a new beginning)
+        pieces = [x for x in b if (x[0] >> 3 != 30 if full else x[1] & 3 == 2)]
+        r.check(pieces and all((x[5:11] if x[0] & 4 else x[1:11]) == (b"\xea" + says[0][1:])[:6 if x[0] & 4 else 10] if full else x[2:7] == (b"\xea" + says[0][1:])[:5] for x in pieces), f"{len(pieces)} pieces: {[p.hex() for p in pieces[:3]]}")
+        r.check(len(pieces) < 0.7 * len(b), f"{len(pieces)} of {len(b)} are pieces: it does not say how it hears any more")
+    r.end()
+
+
 def models_new_phrase():
     # another phrase, and no model accepted for it: nothing more is said of the old link, or its model could be accepted for the new one
     r = Radio("another phrase while linked to a model", start=1, HEAR="500 0 6", MODELS="5")
@@ -730,6 +761,14 @@ tests += [lambda a=a: hears(*a) for a in (
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
 OTHER, OURS = ["model 5", "state other"], ["model none", "state locked"]
+BATTERY = b"\xc8\x0a\x08" + bytes([0, 168, 0, 21, 0, 1, 44, 88])
+BATTERY += bytes([crc(BATTERY[2:])])
+tests += [lambda a=a: answers(*a) for a in (
+    ("answers at 500 Hz, 1 in 128", "500 0 5", 128, 6.5, 14), ("answers at 500 Hz, 1 in 2", "500 0 2.5", 2, 4, 400), ("answers at 333 Hz, 1 in 8", "333 8 2.5", 8, 4, 60),
+    ("answers at 250 Hz, 1 in 4", "250 0 3", 4, 4.5, 120), ("answers at 100 Hz, 1 in 2", "100 8 4", 2, 5.5, 120), ("answers at 50 Hz, 1 in 2", "50 0 5", 2, 6.5, 80),
+    ("no answers when they are off", "500 0 2.5", 8, 4, 0, "off"), ("no answers when the radio wants none", "500 0 2.5", 0, 4, 0),
+    ("no answers for another model", "500 0 2.5", 8, 4, 0, "on", "5", "2"), ("answers for the model that is wanted", "500 0 2.5", 8, 4, 80, "on", "5", "5"),
+    ("answers with a battery", "500 0 2.5", 4, 4, 180, "on", "-1", "none", (BATTERY,)), ("answers with a battery, 333 Hz", "333 8 2.5", 4, 4, 120, "on", "-1", "none", (BATTERY,)))]
 tests += [models_new_phrase] + [lambda a=a: models(*a) for a in (
     ("another model", "500 0 2.5", "5", "none", 4, OTHER, 0), ("another model, 333 Hz", "333 8 2.5", "5", "3 62", 4, OTHER, 0),
     ("the model that is wanted", "500 0 2.5", "5", "3 5", 4, ["model 5", "state locked"], 700), ("Model Match off", "500 0 2.5", "-1", "3", 4, OURS, 700),

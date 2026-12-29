@@ -6,11 +6,16 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <sys/types.h>
 #include <vector>
 
 namespace wsdr {
+
+// What all packets of a link have in common, and one packet: firmware/air.h says what the words are. src/radio/packet.h makes them
+using Cyw43TxHead = std::array<uint32_t, 40>; // (at most 32 symbols)
+using Cyw43TxPacket = std::array<uint32_t, 12>;
 
 class Cyw43Chip {
 public:
@@ -26,8 +31,15 @@ protected:
   };
   enum : uint32_t { kRead32 = 1, kWrite16 = 2, kWrite32 = 3, kBlock = 5 }; // (kBlock: see block())
   static constexpr uint32_t kMagic = 0x57534452, kIoctl = 0x81a3c9, kIoctlAt = 0x5ca24; // wlc_ioctl, and the firmware's pointer to it
+  static constexpr double kMhz = 163.2; // the chip's CPU
+  // For sending. What cancels the carrier's rest and the image best on the one board measured; the same all over the band
+  static constexpr int kCarrierI = -8, kCarrierQ = 70, kIqA = 14, kIqB = 6;
+  static constexpr uint32_t kCarrier = 1u << 31 | (kCarrierI & 255) << 8 | (kCarrierQ & 255), kIq = 1u << 31 | (kIqA & 1023) | (kIqB & 1023) << 16;
+  static constexpr uint32_t kDigital = 62, kDelay = 22;
+  static constexpr uint32_t stages_word(int stages) { return (((1u << stages) - 1) << 8 | 0x0F) << 16 | 0x7F18; } // of the amplifier's eight
   std::string _dir; // the driver's debugfs directory
   std::string _if;  // the network interface
+  std::mutex _one; // at a time: what an answer to ops() says is the last request's
   int _ops = -1;
 
   int open_ring(uint32_t at, uint32_t bytes, uint32_t written); // samples to read(): a ring in the chip's memory, and the word that says how many bytes went into it

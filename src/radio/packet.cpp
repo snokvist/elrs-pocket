@@ -115,8 +115,19 @@ bool Pieces::take(const uint8_t *b, crsf::Frame &whole) {
   if ((b[0] & 3) != kTelemetry || (!_full && (b[1] & 3) != 2)) // (at the others an answer has the one or the other)
     return false;
   const int number = _full ? b[0] >> 3 : b[1] >> 2;
-  const uint8_t *from = _full ? b + (b[0] & 4 ? 5 : 1) : b + 2, *to = _full ? b + 11 : b + 7;
-  if (number == (_full ? 31 : 63)) {
+  if (!piece(number, _full ? 31 : 63, _full ? b + (b[0] & 4 ? 5 : 1) : b + 2, _full ? b + 11 : b + 7))
+    return false;
+  whole.swap(_f), _f.clear();
+  return crsf::for_radio(whole);
+}
+
+void Pieces::take_data(const uint8_t *b) {
+  if ((b[0] & 3) == kData && (_full ? piece(b[0] >> 2 & 31, 31, b + 1, b + 11) : piece(b[1] & 127, 127, b + 2, b + 7)))
+    _f.clear();
+}
+
+bool Pieces::piece(int number, int most, const uint8_t *from, const uint8_t *to) {
+  if (number == most) {
     _turned = !_turned, _next = 1, _f.clear();
     return false;
   }
@@ -134,8 +145,81 @@ bool Pieces::take(const uint8_t *b, crsf::Frame &whole) {
   _last = _f.size(), _f.insert(_f.end(), from, to);
   if (number)
     return false;
-  whole.swap(_f), _next = 1, _f.clear();
-  return crsf::for_radio(whole);
+  _next = 1;
+  return true;
+}
+
+void Teller::give(const crsf::Frame &f) {
+  if (f.size() < 4 || f.size() > 64)
+    return;
+  const auto same = std::find_if(_frames.begin() + (!_frames.empty() && (_said || _number > 1)), _frames.end(), [&](const crsf::Frame &o) { return o[2] == f[2]; });
+  if (same != _frames.end())
+    *same = f;
+  else if (_frames.size() < 12)
+    _frames.push_back(f);
+}
+
+int Teller::say(uint64_t at, uint8_t *to, size_t room) {
+  const crsf::Frame &f = _frames.front();
+  if (_again && ++_tries > 20) // (the radio may have begun anew, and waits for a number 1)
+    begin();
+  if (!_said)
+    _wait = !_bit;
+  _size = std::min(room, f.size() - std::min(_from, f.size())), _said = at, _again = false;
+  std::copy_n(f.begin() + static_cast<long>(std::min(_from, f.size())), _size, to);
+  return _number > 1 && _from + _size >= f.size() ? 0 : _number; // (a frame of one piece only: an empty one follows it, with number 0)
+}
+
+void Teller::heard(uint64_t at, bool bit) {
+  _bit = bit;
+  if (!_said || at <= _said)
+    return;
+  if (bit != _wait)
+    return void(_again = true);
+  const bool end = _number > 1 && _from + _size >= _frames.front().size();
+  _from += _size, _number++, _tries = 0, _said = 0, _again = false;
+  if (end)
+    _frames.pop_front(), begin();
+}
+
+void Answerer::rate(int rate_hz) {
+  _pack = std::make_unique<Packer>(_phrase, rate_hz), _data = std::make_unique<Pieces>(is_full(rate_hz));
+  _teller.forget(), _told = _confirmed = false;
+}
+
+void Answerer::heard(uint64_t at, const uint8_t *b, uint8_t nonce, int ratio, bool wide) {
+  const bool full = is_full(_pack->mode().rate_hz);
+  _data->take_data(b);
+  if ((b[0] & 3) != kSticks)
+    return;
+  // Where the bit is: with "wide" switches in every packet only when one in less than 8 is telemetry, else in the one that has the radio's power
+  if (full)
+    _teller.heard(at, b[0] >> 2 & 1);
+  else if (!wide || (ratio > 1 && ratio < 8) || ((nonce & 7u) + (nonce >> 3 & 1u)) % 8 == 7)
+    _teller.heard(at, b[6] >> 6 & 1);
+}
+
+// At the "Full" rates each answer has a piece's number. 0 would be the last one's, and the radio's frame would end there: one that never comes is passed over
+constexpr int kNoPiece = 30;
+
+void Answerer::answer(uint64_t at, int channel, const How &how, uint8_t *b, Packer::Packet &p) {
+  const bool full = is_full(_pack->mode().rate_hz), more = _teller.wants(at);
+  std::fill(b, b + _pack->mode().bytes, uint8_t{0});
+  b[0] = kTelemetry;
+  // By turns; but that a piece of the radio's has come it is told at once: it goes on only then, and until then every second packet is that piece and no sticks
+  const bool link = !more || !_told || _data->turned() != _confirmed;
+  if (link) {
+    // Never near 0: from -5 dBm on some radios turn their power down. What the level is over the noise (-108 dBm in this band, with a usual receiver) stands for the SNR
+    const int level = std::clamp(-how.dbm, 10, 127), snr = std::clamp(how.dbm + 108, -20, 12);
+    const uint8_t s[4] = {static_cast<uint8_t>(level), static_cast<uint8_t>(level | 0x80), static_cast<uint8_t>(std::clamp(how.quality, 0, 100) | _data->turned() << 7), static_cast<uint8_t>(4 * snr)};
+    std::copy(s, s + 4, b + (full ? 1 : 2)), _confirmed = _data->turned();
+  }
+  if (full)
+    b[0] = static_cast<uint8_t>(b[0] | link << 2 | (more ? _teller.say(at, b + (link ? 5 : 1), link ? 6 : 10) : kNoPiece) << 3);
+  else
+    b[1] = static_cast<uint8_t>(link ? 1 : 2 | _teller.say(at, b + 2, 5) << 2);
+  _told = link;
+  _pack->answer(b, channel, p);
 }
 
 Packer::Packer(const std::string &phrase, int rate_hz, int ratio) : _m(the_mode(rate_hz)), _ratio(ratio), _uid(uid_of_phrase(phrase)), _seed(link_seed(_uid)), _seq(hop_sequence(_uid)) {

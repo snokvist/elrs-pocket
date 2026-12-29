@@ -50,10 +50,10 @@ struct Flight {
 enum class About { Battery, Gps, Mode, Other };
 About about(const Frame &f, Flight &out); // which of out's it has changed
 
-// Bytes as they come, to the channels in them. Bad checksums and other frames are skipped, and what is addressed to a radio: that is an echo of ours.
+// Bytes as they come, to the channels in them, and to the frames that are for a radio (what a flight controller says). Bad checksums and other frames are skipped, and what is addressed to a radio: that is an echo of ours.
 class Parser {
 public:
-  bool feed(const uint8_t *b, size_t n, Channels &out); // true: out is the newest of them
+  bool feed(const uint8_t *b, size_t n, Channels &out, std::vector<Frame> *says = nullptr); // true: out is the newest of them
 
 private:
   std::vector<uint8_t> _b;

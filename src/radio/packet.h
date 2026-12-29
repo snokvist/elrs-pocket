@@ -5,7 +5,9 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -50,6 +52,7 @@ class Pieces {
 public:
   explicit Pieces(bool full) : _full(full) {}
   bool take(const uint8_t *b, crsf::Frame &whole); // an answer, its CRC checked. True: whole is a frame, for the radio
+  void take_data(const uint8_t *b); // the same the other way: a radio's packet of kData for its receiver, its CRC checked. Only turned() comes of it
   bool turned() const { return _turned; }          // for Packer::confirm()
 
 private:
@@ -58,6 +61,28 @@ private:
   int _next = 1;
   size_t _last = 0; // where in _f the last piece begins
   crsf::Frame _f;
+  bool piece(int number, int most, const uint8_t *from, const uint8_t *to); // true: _f is whole
+};
+
+// The other side of Pieces: frames to the radio, a piece in each answer that has room for one. When a piece may be said again, and when the next one, the
+// bit in the radio's stick packets says; and as an answer is made some ms before its time, that bit counts only in packets from after it
+class Teller {
+public:
+  void give(const crsf::Frame &f); // the newest of a kind counts: one that has not begun yet makes room for it
+  void forget() { _frames.clear(), _bit = -1, begin(); } // another link
+  bool wants(uint64_t at) const { return !_frames.empty() && _bit >= 0 && (!_said || (_again && at > _said)); }
+  int say(uint64_t at, uint8_t *to, size_t room); // the piece, for the answer at that sample; returns its number
+  void heard(uint64_t at, bool bit); // in the stick packet at that sample
+
+private:
+  std::deque<crsf::Frame> _frames;
+  size_t _from = 0, _size = 0; // the piece, in the first of them
+  int _number = 1, _tries = 0;
+  int _bit = -1;               // as last heard; -1: not yet
+  bool _wait = false;          // how it will be when the piece has come
+  uint64_t _said = 0;          // when it was said last; 0: not yet
+  bool _again = false;         // it has not come
+  void begin() { _from = _size = 0, _number = 1, _tries = 0, _said = 0, _again = false; }
 };
 
 // A transmitter's packets. "Hybrid" switches; at the "Full" rates 8 channels and AUX1.
@@ -80,6 +105,7 @@ public:
   void packet(unsigned k, const crsf::Channels &c, uint8_t *bytes, Packet &p);
   // A sync packet on the sync channel that says: go on at this rate. A receiver that waits at this Packer's rate goes there at once
   void announce(unsigned k, int rate_hz, Packet &p);
+  void answer(uint8_t *b, int channel, Packet &p) { words(b, channel, p); } // a receiver's: bytes without their CRC
   // What the chip puts packets together from
   static void tones(std::vector<uint32_t> &lib, std::vector<uint8_t> &pick);
 
@@ -96,4 +122,28 @@ private:
   const std::array<uint8_t, studio::elrs::kHopLength> _seq;
   std::map<int, int> _los;
   std::vector<int> _order;
+};
+
+// What a receiver answers the radio: how well it hears it, that what the radio has for it has come, and what its flight controller says
+class Answerer {
+public:
+  struct How {
+    int dbm = -100, quality = 0; // the radio's packets here
+  };
+  explicit Answerer(const std::string &phrase) : _phrase(phrase), _pack(std::make_unique<Packer>(phrase)) {}
+  const std::vector<int> &los() const { return _pack->los(); }
+  void rate(int rate_hz); // a link at this rate has begun
+  Packer::Head head() const { return _pack->head(); }
+  // Each of the radio's packets, by the sample it began at. ratio, wide: Follower::Status::tlm_ratio, !switches
+  void heard(uint64_t at, const uint8_t *b, uint8_t nonce, int ratio, bool wide);
+  void say(const crsf::Frame &f) { _teller.give(f); }
+  void answer(uint64_t at, int channel, const How &how, uint8_t *bytes, Packer::Packet &p);
+
+private:
+  std::string _phrase;
+  std::unique_ptr<Packer> _pack;
+  std::unique_ptr<Pieces> _data;
+  Teller _teller;
+  bool _told = false;      // the last answer said how well it hears
+  bool _confirmed = false; // Pieces::turned() as last said
 };

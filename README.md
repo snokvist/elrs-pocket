@@ -3,6 +3,7 @@
 The M5Stack Cardputer Zero as an **ExpressLRS receiver and transmitter**, by its own Wi-Fi chip. No radio module, no adapter.
 
 - **RECEIVE:** hears a radio with your binding phrase, shows its sticks and the link, and gives the channels out as CRSF, as a receiver does.
+  If you switch it on, it also answers the radio, which then shows a connection.
 - **TRANSMIT:** sends sticks to whatever is bound to the phrase: from the board's keys, or from CRSF that comes in on a serial port.
 - On both pages the channels go out on **two serial ports at once**: the right USB-C port, where a computer sees a serial port, and the UART on
   the Grove port. (When sticks come in by one of them, they go out by the other only.)
@@ -25,6 +26,7 @@ The board has no Wi-Fi while the app runs; it comes back some 5 s after. The fir
 | M | sounds on or off, while it sends too |
 | Esc Esc | leave |
 | A | RECEIVE, when the radio's Model Match is on: accept this model's sticks, or no more |
+| T | RECEIVE: answer the radio, or only listen. Off at first. V is its power then, as when it sends |
 | Fn+P | a picture of the screen, into the home folder |
 | **TRANSMIT** | |
 | O | where the sticks come from: keys, USB, UART |
@@ -70,6 +72,20 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 | "warning" | an error; the page says which |
 
 "Disarmed" is said only when it comes over the air: a link lost while armed says "lost" and no more, until it is back.
+
+## RECEIVE answers the radio
+
+**T** on the RECEIVE page. A receiver that answers is a transmitter: it is off until you switch it on, and "ANSWERING" stands at the top while it does.
+
+- **The real receiver must have no power.** Two that answer at once disturb each other, and both would hand the sticks on.
+- The radio gets link statistics: quality, level (good to some 5 dB; never said to be over -10 dBm, as some radios turn their power down then), and that the model matches. The
+  signal-to-noise ratio is only worked out from the level.
+- What the radio sends to its receiver (a setting from its menu, say) is confirmed, and nothing is done with it. Unconfirmed, the radio would repeat it in every second packet.
+- What a flight controller says at one of the serial ports (battery, GPS, flight mode) goes to the radio, some seconds old at the usual telemetry ratios.
+- It answers only in the slots the radio leaves free ("250 Hz, 1:64" on the page; "never": telemetry is off in the radio), only while it hears it, and never for a model that has not
+  been accepted. ExpressLRS 3.x only.
+- For an answer the chip stops listening for its length and some 0.6 ms more. The packets before and after it are not lost by that.
+- It stops by itself when the chip is too hot, until it has cooled down, and for good when its program finds that a packet did not end as it should; the chip's own watchdog is behind that.
 
 ## Telemetry
 
@@ -161,9 +177,11 @@ CRSF, 8N1, both directions, the same on both.
 | RECEIVE from a real radio with Model Match on, at 100 and 250 Hz (2026-12-29) | the link comes by itself, "OTHER MODEL" with the right number, no stick handed on before A; then 2568 of 2569 packets; remembered after a restart; another model, with another rate, and back: right |
 | TRANSMIT with a phrase whose chirps are mirrored (every second one), to a real ExpressLRS receiver, 20 s each at 50, 250 and 500 Hz (2026-12-29) | 60 of 60 jumps of a stick, quality 100 % |
 | Its answers at 500 Hz, one in 8 packets, a minute each | in the same room 3654 of 3745; 90 of the 91 others were missed by a fault that is mended since, and are read from their recordings now. In another room, the receiver at the limit of what it hears (-82 to -116 dBm): 3553 of 3751 |
+| RECEIVE going through the motions of an answer, transmitter off, on the board, up to 125 a second | all at their time; it does not hear from 0.35 ms before to 0.15 ms after one (0.25 when it looks at the temperature) |
+| RECEIVE answering a real radio (1:4, and 1:2 for its first 5 s; lowest power) | it shows signal strength and link quality. 50 Hz, 25 s: 365 answers, all at their time, 831 of 836 packets read; 500 Hz, 45 s: 6191 answers, 31 left out, 16030 of 16050 read |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
-**Not tried yet:** TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
+**Not tried yet:** RECEIVE's answers to a real radio at other rates than 50 and 500 Hz, at more than the lowest power, or for longer than a minute; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
 nothing at the other end, not cleared up yet); timing frames with a real EdgeTX radio; range, long runs.
 
 ## Building

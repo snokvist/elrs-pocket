@@ -28,6 +28,12 @@ public:
   struct {
     int seconds = 0, silent = 0, temp = 0;
   } tx;
+  struct { // while receiving
+    bool on = false;           // it answers the radio, and has just done so
+    const char *why = nullptr; // why it does not any more
+    unsigned sent = 0;
+    double at = -1e9;          // when it said so last
+  } answering;
   struct { // while sending: what the receiver answers
     bool there = false; // it hears us
     int fits = 1;       // 0: but it is set to another model, and hands nothing on

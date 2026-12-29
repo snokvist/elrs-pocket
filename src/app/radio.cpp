@@ -67,6 +67,8 @@ void RadioClient::take(const std::string &l) {
       sticks = false;
     if (state != "sending")
       back = {}, flight = {};
+    if (state != "locked")
+      answering = {};
   } else if (l.rfind("error ", 0) == 0) {
     error = l.substr(6);
   } else if (l.rfind("wifi ", 0) == 0) { // (the script's last line: what went wrong before it stays)
@@ -78,6 +80,12 @@ void RadioClient::take(const std::string &l) {
     _came = now_s();
   } else if (l.rfind("link ", 0) == 0) {
     std::sscanf(s, "link %d %d %llu %llu %d %lf %d %lf %lf %d", &link.rate, &link.quality, &link.read, &link.sent, &link.tlm, &link.ppm, &link.gain, &link.dbm, &link.cfo, &link.channel);
+  } else if (l.rfind("answering ", 0) == 0) {
+    unsigned sent = 0;
+    if (std::sscanf(s, "answering %u", &sent) == 1)
+      answering.on = sent != answering.sent && link.tlm, answering.sent = sent, answering.at = now_s(), answering.why = nullptr;
+    else
+      answering.on = false, answering.why = l == "answering hot" ? "chip too hot" : "chip failed";
   } else if (l.rfind("tx ", 0) == 0) {
     std::sscanf(s, "tx %d %d %d", &tx.seconds, &tx.silent, &tx.temp);
   } else if (l.rfind("back ", 0) == 0) {
@@ -124,6 +132,8 @@ void RadioClient::update() {
     take(_line.substr(0, nl));
   if (state == "waiting" && now_s() - _came > 0.3) // (it says them 25 times a second then, and nothing when they stay away)
     sticks = false;
+  if (answering.on && now_s() - answering.at > 1.5)
+    answering.on = false;
   if (n == 0) { // it has ended
     stop();
     if (error.empty())
