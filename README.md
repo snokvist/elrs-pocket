@@ -147,10 +147,12 @@ CRSF, 8N1, both directions, the same on both.
 | TRANSMIT at 100 and 333 Hz to a real ExpressLRS receiver | 64 of 75 jumps of a stick; the 11 others: 10 came before it had the link (once it took 5.3 s), 1 not cleared up. Armed four times at each, disarmed each time |
 | Flight data: a computer in the place of a flight controller at the receiver's USB port | at all six rates each frame as it was said, 1 to 2.5 s old (medians) |
 | Telemetry from a receiver in the same room | read at all six rates, the first 0.5 to 2.5 s after it began to send; the quality it reports: 99 to 100 % |
+| TRANSMIT with a phrase whose chirps are mirrored (every second one), to a real ExpressLRS receiver, 20 s each at 50, 250 and 500 Hz (2026-12-29) | 60 of 60 jumps of a stick, quality 100 % |
+| Its answers at 500 Hz, one in 8 packets, a minute each | in the same room 3654 of 3745; 90 of the 91 others were missed by a fault that is mended since, and are read from their recordings now. In another room, the receiver at the limit of what it hears (-82 to -116 dBm): 3553 of 3751 |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
 **Not tried yet:** RECEIVE from a radio at 150 Hz, or with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
-nothing at the other end, not cleared up yet); timing frames with a real EdgeTX radio; a phrase whose chirps are mirrored (every second one) with a real receiver; range, long runs.
+nothing at the other end, not cleared up yet); timing frames with a real EdgeTX radio; range, long runs.
 
 ## Building
 

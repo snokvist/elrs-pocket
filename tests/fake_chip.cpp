@@ -13,7 +13,7 @@
 // HELD_AT=turn: each time when the packet to come has another such bit than one that is on the chip after it.
 // LOUD: so many dB more than usual, too much for the samples unless its gain is turned down. OTHER: in the slots without an answer somebody else, as loud as can be.
 // BURST: so many samples of somebody else at the beginning of each.
-// ANSWER_TURNS="A B": A answers, then B that do not come, and so on; each time it says one % less. DEAF: at that answer slot it gets no samples.
+// ANSWER_TURNS="A B": A answers, then B that do not come, and so on; each time it says one % less. WANDER: they come up to 0.04 ms earlier, each at another time. DEAF: at that answer slot it gets no samples.
 // HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
 #include <chrono>
@@ -190,7 +190,7 @@ void listen(uint32_t k, const studio::elrs::Mode &m) {
   }
   const float loud = 40 * std::pow(10.0f, static_cast<float>(given("LOUD") + (std::getenv("LOUD") ? 3 * (static_cast<int>(mem(kCtl + 4 * 42)) - 14) : 0)) / 20);
   const auto byte = [](float v) { return static_cast<int8_t>(std::lround(std::clamp(v, -128.0f, 127.0f))); };
-  const size_t late = 1750; // 0.35 ms after it has begun to listen
+  const size_t late = 1750 - (given("WANDER") ? 7 * slots % 200 : 0); // 0.35 ms after it has begun to listen
   for (size_t i = 0; i < out.size() / 2; i++) {
     const auto v = i >= late && i - late < w.size() ? loud * w[i - late] : 0;
     out[2 * i] = byte(v.real() + g(rng)), out[2 * i + 1] = byte((mirrored ? -1.0f : 1.0f) * v.imag() + g(rng));
@@ -213,7 +213,7 @@ void send(uint32_t k) {
   const int rate = static_cast<int>(std::lround(163.2e6 / mem(kCtl + 4 * 3)));
   const Mode &m = *mode_for(rate);
   static std::map<int, Packer> packers; // (at the "Full" rates only its channel says which slot it is for)
-  Packer &pack = packers.try_emplace(rate, "one", rate).first->second;
+  Packer &pack = packers.try_emplace(rate, given("WANDER") ? "mirror" : "one", rate).first->second;
   // Which number is the link's first? Its first sync packet says so, and everything after it has to fit
   static int link_rate = 0;
   static bool known = false;
