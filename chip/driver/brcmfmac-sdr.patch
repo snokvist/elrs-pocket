@@ -53,7 +53,7 @@ diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/fwvid.c b/drivers/ne
 diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
 --- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
 +++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
-@@ -3407,6 +3407,228 @@
+@@ -3407,6 +3407,237 @@
  	return 0;
  }
  
@@ -68,6 +68,7 @@ diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net
 +#define WSDR_MAX_OPS	4096
 +#define WSDR_MAX_RES	65536
 +static u32 *wsdr_res;
++static u8 *wsdr_buf;	/* kept: 32 KiB anew for each read keeps the kernel tidying */
 +static u32 wsdr_nres;
 +static DEFINE_MUTEX(wsdr_lock);
 +
@@ -212,35 +213,43 @@ diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net
 +	return n;
 +}
 +
-+/* What is there, in whole 512-byte units; waits up to 100 ms (then 0). -EPIPE:
-+ * the chip has lapped the reader.
++/* What is there, in whole 512-byte units, once it is 8 KiB; waits up to 100 ms
++ * (then what there is, or 0). Goes on past that only with 16 KiB waiting: then
++ * the reader is behind. -EPIPE: the chip has lapped it.
 + */
 +static ssize_t wsdr_ring_read(struct file *f, char __user *ub, size_t n,
 +			      loff_t *pos)
 +{
 +	struct brcmf_sdio *bus = f->private_data;
 +	struct brcmf_sdio_dev *sd = bus->sdiodev;
-+	u32 wr, have, at, k, done = 0;
++	u32 wr, have, at, k, last = 0, done = 0;
++	bool behind = false;
 +	unsigned long end = jiffies + HZ / 10;
 +	int err = 0;
-+	u8 *b;
 +
 +	if (!wsdr_cfg[1])
 +		return -EINVAL;
-+	b = kmalloc(WSDR_BULK, GFP_KERNEL);
-+	if (!b)
-+		return -ENOMEM;
 +	sdio_claim_host(sd->func1);
++	if (!wsdr_buf)
++		wsdr_buf = kmalloc(WSDR_BULK, GFP_KERNEL);
++	if (!wsdr_buf) {
++		sdio_release_host(sd->func1);
++		return -ENOMEM;
++	}
 +	brcmf_sdio_bus_sleep(bus, false, false);
 +	while (n - done >= 512) {
 +		wr = brcmf_sdiod_readl(sd, wsdr_cfg[2], &err);
 +		if (err)
 +			break;
 +		have = wr - wsdr_rd;
-+		if (have > wsdr_cfg[1]) {
++		if (have > wsdr_cfg[1] - last) { /* (or while the last block was read) */
 +			err = -EPIPE;
 +			break;
 +		}
++		if (!done)
++			behind = have >= 16384;
++		if (done >= 8192 && (!behind || have < 8192))
++			break;
 +		k = min3(have, (u32)(n - done), (u32)32256) & ~511;
 +		if (k < 512 || (k < 8192 && !done && time_before(jiffies, end))) {
 +			if (done || time_after(jiffies, end))
@@ -253,24 +262,24 @@ diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net
 +		at = wsdr_rd % wsdr_cfg[1];
 +		k = min(k, wsdr_cfg[1] - at);
 +		k = min_t(u32, k, 0x8000 - ((wsdr_cfg[0] + at) & 0x7fff));
-+		err = brcmf_sdiod_wsdr_bulk(sd, wsdr_cfg[0] + at, b, k, false);
++		err = brcmf_sdiod_wsdr_bulk(sd, wsdr_cfg[0] + at, wsdr_buf, k, false);
 +		if (err)
 +			break;
-+		if (copy_to_user(ub + done, b, k)) {
++		if (copy_to_user(ub + done, wsdr_buf, k)) {
 +			err = -EFAULT;
 +			break;
 +		}
 +		wsdr_rd += k;
 +		done += k;
++		last = k;
 +	}
-+	/* a block read while the writer lapped it is bad: check once more */
++	/* the last block too */
 +	if (!err && done) {
 +		wr = brcmf_sdiod_readl(sd, wsdr_cfg[2], &err);
-+		if (!err && wr - wsdr_rd > wsdr_cfg[1] - done)
++		if (!err && wr - wsdr_rd > wsdr_cfg[1] - last)
 +			err = -EPIPE;
 +	}
 +	sdio_release_host(sd->func1);
-+	kfree(b);
 +	return err ? (ssize_t)err : (ssize_t)done;
 +}
 +
@@ -282,7 +291,7 @@ diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net
  static void brcmf_sdio_debugfs_create(struct device *dev)
  {
  	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
-@@ -3425,6 +3647,9 @@
+@@ -3425,6 +3656,9 @@
  				brcmf_debugfs_sdio_count_read);
  	debugfs_create_u32("console_interval", 0644, dentry,
  			   &bus->console_interval);
@@ -292,3 +301,16 @@ diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net
  }
  #else
  static int brcmf_sdio_checkdied(struct brcmf_sdio *bus)
+@@ -4829,6 +5063,12 @@
+ 		kfree(bus);
+ 	}
+ 
++#ifdef DEBUG
++	vfree(wsdr_res);
++	wsdr_res = NULL;
++	kfree(wsdr_buf);
++	wsdr_buf = NULL;
++#endif
+ 	brcmf_dbg(TRACE, "Disconnected\n");
+ }
+ 
