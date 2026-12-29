@@ -7,17 +7,19 @@
 //               "source keys|usb|uart", "stages 1|2|4|8", "rate 50|100|150|250|333|500", "answers on|off"   the transmitter's; they count from the next "mode tx" on
 //               "keys CH1 CH2 CH3 CH4 AUX"   0..1023 each; AUX: bit 0 AUX1 .. bit 7 AUX8. At least 3 a second, or it stops sending
 //               "uart off|BAUD"
+//               "models none|N .."   whose sticks "mode rx" hands on when the radio's Model Match is on; at once
 //               the end of the input is the end of the program
 //   (each "mode" is a new start: after a new phrase say it again)
-//   out, lines: "state off|searching|locked|waiting|starting|sending"
+//   out, lines: "state off|searching|locked|other|waiting|starting|sending"   other: the link is there, but for a model that is not among "models"
+//               "model N|none"   before "state locked" and "other", and when it changes: the radio's, by its Model Match (none: it is off)
 //               "link RATE QUALITY READ SENT TLM CLOCK_PPM GAIN DBM CFO_KHZ CHANNEL"   twice a second while locked
 //               "ch CH1 .. CH12"   25 a second: the channels (CRSF's numbers) that came in, or go out
 //               "tx SECONDS EMPTY TEMP"   twice a second; "done SLOTS SENT EMPTY LATE TEMP_MOST NEWEST" after each time on the air
-//               "back QUALITY DBM SNR DOWN_QUALITY DOWN_DBM GAIN READ OF" 4 a second while the receiver's answers come in (the first three are
-//               what it says about us), "back none" when they do not; nothing when none are asked for
+//               "back QUALITY DBM SNR DOWN_QUALITY DOWN_DBM GAIN READ OF MODEL" 4 a second while the receiver's answers come in (the first three are
+//               what it says about us; MODEL 0: it is set to a model, and does not hand our sticks on), "back none" when they do not; nothing when none are asked for
 //               "battery VOLTS AMPS MAH PERCENT", "gps SATELLITES KMH METRES", "flies MODE" when the receiver's flight controller has said it
 //               "ports ..." (ports.h), "error TEXT" (the mode is off then)
-// The channels also go out of both serial ports as CRSF: at once, and only as long as packets come in.
+// The channels also go out of both serial ports as CRSF: at once, and only as long as packets come in, for a model they may be from.
 // Everything between a serial port and the air runs before all other programs, and waits for nothing but the packet's own time.
 #include <algorithm>
 #include <atomic>
@@ -60,6 +62,7 @@ namespace {
 enum class Doing { Off, Rx, Tx };
 std::atomic<bool> g_stop{false}, g_dry{false};
 std::atomic<Doing> g_mode{Doing::Off};
+std::atomic<uint64_t> g_models{0}; // bit N: model N's sticks are wanted
 std::atomic<unsigned> g_turn{0}; // goes up with each "mode": the same mode again is a new start too, maybe with another phrase
 
 struct Orders { // what the app has said last
@@ -223,7 +226,9 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   std::vector<Follower::Slot> slots;
   std::vector<Follower::Hop> hops;
   double told = 0, shown = 0, linked = 0;
-  bool locked = false;
+  const auto wanted = [](int model) { return model < 0 || g_models >> model & 1; }; // (Model Match is off: as a receiver that is set to no model)
+  std::string state = "searching";
+  int from = -1, told_model = -2; // whose packets unpack has had; what has been said
   Follower::Slot last;
   while (on(Doing::Rx, turn)) {
     const auto b = reader.next();
@@ -243,6 +248,10 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
       if (!s.ok)
         continue;
       last = s;
+      if (s.model != from || !wanted(s.model)) // (no switch of one model may go on in another's)
+        unpack.forget(), from = s.model;
+      if (!wanted(s.model))
+        continue;
       if (s.type == kSync)
         unpack.sync(st.switches);
       crsf::Channels ch;
@@ -265,13 +274,16 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
       h.at ? void(rx.hop_at(h.at, h.channel)) : rx.hop_now(h.channel);
     if (change)
       rx.set_gain(gain.step);
-    if (st.locked != locked) {
-      locked = st.locked, std::puts(locked ? "state locked" : "state searching"), told = linked = 0;
-      unpack.forget();
+    if (st.locked && st.model != told_model)
+      told_model = st.model, std::puts(st.model < 0 ? "model none" : ("model " + std::to_string(st.model)).c_str());
+    if (const std::string is = !st.locked ? "searching" : wanted(st.model) ? "locked" : "other"; is != state) {
+      state = is, std::puts(("state " + is).c_str()), told = linked = 0;
+      if (!st.locked)
+        unpack.forget();
     }
-    if (t - linked > 0.2) // (without a link too: quality 0)
-      ports.send(crsf::link_frame(locked ? crsf::Link{static_cast<int>(dbm()), st.quality, st.rate_hz} : crsf::Link{})), linked = t;
-    if (locked && t - told > 0.5) {
+    if (t - linked > 0.2) // (without a link too, or with another model's: quality 0)
+      ports.send(crsf::link_frame(state == "locked" ? crsf::Link{static_cast<int>(dbm()), st.quality, st.rate_hz} : crsf::Link{})), linked = t;
+    if (st.locked && t - told > 0.5) {
       std::printf("link %d %d %llu %llu %d %.1f %d %.0f %.1f %d\n", st.rate_hz, st.quality, static_cast<unsigned long long>(st.read), static_cast<unsigned long long>(st.sent),
                   st.tlm_ratio, st.clock_ppm, gain.step, dbm(), static_cast<double>(last.cfo_hz) / 1e3, last.channel);
       told = t;
@@ -601,7 +613,7 @@ void transmit(const std::string &phrase, unsigned turn, Ports &ports, double &si
         link.rate_hz = rate, linked = tick;
         if (a.there && port >= 0) // (to the radio only: a flight controller at the other port knows the levels without their sign)
           ports.send_to(static_cast<Ports::Which>(port), crsf::link_frame(link));
-        a.there ? std::printf("back %d %d %d %d %d %d %u %u\n", link.quality, link.antenna && link.dbm2 ? link.dbm2 : link.dbm1, link.snr, link.down_quality, link.down_dbm, a.gain, a.read, a.of) : std::puts("back none");
+        a.there ? std::printf("back %d %d %d %d %d %d %u %u %d\n", link.quality, link.antenna && link.dbm2 ? link.dbm2 : link.dbm1, link.snr, link.down_quality, link.down_dbm, a.gain, a.read, a.of, link.fits) : std::puts("back none");
       }
       if (crsf::Frame f; answers && answers->next(f))
         hand_on(f);
@@ -632,6 +644,11 @@ void order(const std::string &l, Ports &ports) {
   if (what == "phrase") {
     std::lock_guard<std::mutex> g(g_orders.m);
     g_orders.phrase = l.size() > 7 ? l.substr(7) : "";
+  } else if (what == "models") {
+    uint64_t m = 0;
+    for (int n; in >> n;)
+      m |= n >= 0 && n < 63 ? uint64_t{1} << n : 0;
+    g_models = m;
   } else if (what == "keys") {
     int s[4], aux;
     if (!(in >> s[0] >> s[1] >> s[2] >> s[3] >> aux))

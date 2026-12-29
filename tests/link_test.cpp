@@ -584,7 +584,7 @@ static void test_app() {
     app::App a(d + "/radio", d, d);
     app::Input in;
     a.begin();
-    CHECK(wait(a, in, "phrase one\nuart off\nsource usb\nstages 4\nrate 50\nanswers on\nmode rx\n"));
+    CHECK(wait(a, in, "phrase one\nmodels none\nuart off\nsource usb\nstages 4\nrate 50\nanswers on\nmode rx\n"));
     key(a, KEY_R); // (nothing to choose while receiving)
     key(a, KEY_TAB);
     CHECK(wait(a, in, "mode rx\nmode off\n"));
@@ -749,6 +749,25 @@ static void test_heard() {
   CHECK(heard(low, 0.1).empty() && heard("state searching", 0.2).empty() && heard("state locked", 0.2) == "telemco.wav ");
   key(KEY_P), key(KEY_T, 't'), key(KEY_ENTER); // (the same when all of it comes at once: held up meanwhile)
   CHECK(heard("state searching\nstate locked", 0.2) == "telemco.wav " && heard("state searching", 0.2) == "telemko.wav ");
+  // The radio changes to another model: as if the link were lost, nothing of its sticks to see; A accepts it, and A again no more
+  const auto kept = [] { app::Settings s; return s.load(), s.models; };
+  CHECK(heard("model none\nstate locked", 0.2) == "telemok.wav " && heard(low, 0.1).empty());
+  key(KEY_A); // (Model Match is off: nothing to accept)
+  CHECK(!kept());
+  CHECK(heard("model 5\nstate other", 0.2) == "telemko.wav " && heard("link 250 100 1 1 0 0 0 -60 0 0", 0.2).empty());
+  if (const char *png = std::getenv("SHOT_OTHER"))
+    CHECK((a->draw(c), c.save_png(png)));
+  key(KEY_A);
+  CHECK(kept() == 1 << 5 && heard("state locked", 0.2) == "telemok.wav " && heard(high, 0.2) == "armed.wav " && heard(low, 0.2) == "disarm.wav ");
+  if (const char *png = std::getenv("SHOT_ACCEPTED"))
+    CHECK((a->draw(c), c.save_png(png)));
+  CHECK(heard("model 62\nstate other", 0.2) == "telemko.wav ");
+  key(KEY_A);
+  CHECK(kept() == (uint64_t{1} << 62 | 1 << 5));
+  key(KEY_A), key(KEY_P), key(KEY_T, 't'), key(KEY_ENTER); // the same phrase: kept
+  CHECK(kept() == 1 << 5);
+  key(KEY_P), key(KEY_T, 'u'), key(KEY_ENTER); // another one: none
+  CHECK(!kept() && heard("state searching", 0.2).empty());
   // What waits to be said is not said on the other page; what is being said goes on
   script(d + "/pw-play", "trap 'echo cut >> " + d + "/heard; exit' TERM\necho \"${1##*/}\" >> " + d + "/heard\nsleep 0.3 &\nwait\n");
   heard("state locked", 0.05), heard(high, 0.1), key(KEY_TAB);
@@ -788,6 +807,12 @@ static void test_heard() {
   CHECK(page() != said);
   if (const char *png = std::getenv("SHOT")) // (to look at)
     CHECK(c.save_png(png));
+  CHECK(heard("back 93 -61 7 100 -50 14 1 1 1", 0.2) == "telemco.wav ");
+  const std::string fits = page();
+  heard("back 93 -61 7 100 -50 14 1 1 0", 0.05); // (the receiver is set to another model)
+  CHECK(page() != fits);
+  heard("back 93 -61 7 100 -50 14 1 1 1", 0.05);
+  CHECK(page() == fits);
   // What changes while it sends is written when it is off the air, also when the app ends then
   script(d + "/pw-play", "echo \"${1##*/}\" >> " + d + "/heard\ntrap 'echo cut >> " + d + "/heard; exit' TERM\nsleep 1 &\nwait\n");
   CHECK(heard(high, 0.2) == "armed.wav ");

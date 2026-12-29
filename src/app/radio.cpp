@@ -6,6 +6,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include <fcntl.h>
@@ -62,7 +63,7 @@ void RadioClient::take(const std::string &l) {
     if (state != "off" && state != "starting")
       error.clear();
     // ("starting": what ends its wait, AUX1 low, it does not say. The channels from before it would be taken for those that are sent)
-    if (state != was && (state == "off" || state == "searching" || state == "waiting" || state == "starting"))
+    if (state != was && (state == "off" || state == "searching" || state == "other" || state == "waiting" || state == "starting"))
       sticks = false;
     if (state != "sending")
       back = {}, flight = {};
@@ -70,6 +71,8 @@ void RadioClient::take(const std::string &l) {
     error = l.substr(6);
   } else if (l.rfind("wifi ", 0) == 0) { // (the script's last line: what went wrong before it stays)
     error += (error.empty() ? "" : ". ") + std::string("The Wi-Fi did not come back: restart the board");
+  } else if (l.rfind("model ", 0) == 0) {
+    model = l == "model none" ? -1 : std::atoi(s + 6);
   } else if (l.rfind("ch ", 0) == 0) {
     sticks = std::sscanf(s, "ch %d %d %d %d %d %d %d %d %d %d %d %d", &ch[0], &ch[1], &ch[2], &ch[3], &ch[4], &ch[5], &ch[6], &ch[7], &ch[8], &ch[9], &ch[10], &ch[11]) == 12;
     _came = now_s();
@@ -78,7 +81,8 @@ void RadioClient::take(const std::string &l) {
   } else if (l.rfind("tx ", 0) == 0) {
     std::sscanf(s, "tx %d %d %d", &tx.seconds, &tx.silent, &tx.temp);
   } else if (l.rfind("back ", 0) == 0) {
-    back.there = std::sscanf(s, "back %d %d %d %d %d", &back.quality, &back.dbm, &back.snr, &back.down_quality, &back.down_dbm) == 5;
+    back.fits = 1;
+    back.there = std::sscanf(s, "back %d %d %d %d %d %*d %*u %*u %d", &back.quality, &back.dbm, &back.snr, &back.down_quality, &back.down_dbm, &back.fits) >= 5;
   } else if (l.rfind("battery ", 0) == 0) {
     if (std::sscanf(s, "battery %lf %lf %d %d", &flight.volts, &flight.amps, &flight.mah, &flight.percent) == 4)
       flight.battery_at = now_s();

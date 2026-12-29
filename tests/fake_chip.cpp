@@ -169,7 +169,7 @@ void listen(uint32_t k, const studio::elrs::Mode &m) {
   if (in >> quality >> level >> snr >> from >> to >> phrase && now_s() - first >= from && now_s() - first < to && at < yes) {
     const Uid uid = uid_of_phrase(phrase);
     const bool full = m.bytes == kFullBytes, link = count++ % 2 || (!g_flight.all.empty() && !g_flight.busy());
-    const uint8_t stats[4] = {static_cast<uint8_t>((4 - level) | 0x80), static_cast<uint8_t>(-level), static_cast<uint8_t>(quality - static_cast<int>(no ? turn : 0)), static_cast<uint8_t>(4 * snr)};
+    const uint8_t stats[4] = {static_cast<uint8_t>((4 - level) | 0x80), static_cast<uint8_t>(-level | (std::getenv("UNFIT") ? 0 : 0x80)), static_cast<uint8_t>(quality - static_cast<int>(no ? turn : 0)), static_cast<uint8_t>(4 * snr)};
     uint8_t b[kFullBytes] = {kTelemetry};
     if (full)
       b[0] |= link ? 4 : 0, std::copy(stats, stats + 4, b + 1);
@@ -281,7 +281,12 @@ std::vector<int8_t> heard() {
   unsigned k = 0;
   bool second = false;
   std::map<std::string, std::vector<std::complex<float>>> made; // (most packets are the same)
+  // The radio's Model Match in each of the parts, -1: off. A new one is said in sync packets at once, on whatever channel; from then on AUX1 is high for model 5
+  std::istringstream models(std::getenv("MODELS") ? std::getenv("MODELS") : "");
+  int model = -1, spam = 0, left;
   for (; parts >> rate >> channels >> secs; parts >> comma) {
+    const int was = model;
+    model = models >> left ? left : -1, spam = model != was ? 3 : 0;
     const Mode &m = *mode_for(rate);
     const size_t slot = static_cast<size_t>(m.slot_us) * 5;
     if (rate != before) // another link
@@ -299,15 +304,15 @@ std::vector<int8_t> heard() {
         for (size_t j = 0; j < 5; j++)
           b[at + j] = static_cast<uint8_t>(w >> (8 * j));
       };
-      if (seq[index] == kSyncChannel && (k % static_cast<unsigned>(m.hop_every) == 1 || k % static_cast<unsigned>(m.hop_every) == 2)) { // (two, as a radio that hears nobody)
-        const uint8_t s[7] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>((rate == 500 ? 4 : rate == 333 ? 5 : 8) << 4 | (channels == 16 || !channels)), uid[3], uid[4], uid[5]};
-        std::copy(s, s + 7, b);
+      if ((seq[index] == kSyncChannel || spam) && (k % static_cast<unsigned>(m.hop_every) == 1 || k % static_cast<unsigned>(m.hop_every) == 2)) { // (two, as a radio that hears nobody)
+        const uint8_t s[7] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>((rate == 500 ? 4 : rate == 333 ? 5 : 8) << 4 | (channels == 16 || !channels)), uid[3], uid[4], static_cast<uint8_t>(uid[5] ^ (model < 0 ? 0 : ~model & 63))};
+        std::copy(s, s + 7, b), spam -= spam > 0;
       } else if (full) {
         const bool other = second && channels != 8;
-        second = !second, b[0] = other ? 0x40 : 0;
+        second = !second, b[0] = static_cast<uint8_t>((other ? 0x40 : 0) | (model == 5 && !spam ? 0x80 : 0));
         four(1, channels == 16 && other ? 8 : 0, 1), four(6, channels == 16 ? (other ? 12 : 4) : other ? 9 : 5, 1);
       } else {
-        four(1, 0, 0), b[6] = static_cast<uint8_t>(k % 7 << 3 | (k % 7 ? 0 : 5)); // (AUX2 high, the others low)
+        four(1, 0, 0), b[6] = static_cast<uint8_t>(k % 7 << 3 | (k % 7 ? 0 : 5) | (model == 5 && !spam ? 0x80 : 0)); // (AUX2 high, the others low)
       }
       if (full) {
         const uint16_t c = crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3));
