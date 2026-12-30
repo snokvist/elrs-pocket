@@ -830,8 +830,8 @@ tests += [lambda a=a: held_up(*a) for a in ((50, 60, False), (150, 30, False), (
 tests += [lambda a=a: held_up(*a, HELD_AT="newest") for a in ((50, 60, False), (150, 30, False), (250, 30, False), (500, 30, False), (250, 30, True), (100, 40, False), (333, 30, False), (333, 30, True))]
 tests += [lambda q=q: held_up_between(q) for q in (250, 333, 500)]
 tests += [lambda q=q: newest(q) for q in (50, 100, 250, 333)]
-# (they measure times: not more at once than a computer keeps up with)
-room = threading.Semaphore(32)
+# (they measure times: not more at once than a computer keeps up with. With 32 it failed now and then on one with 12 cores)
+room = threading.Semaphore(16)
 
 
 def run(f):
