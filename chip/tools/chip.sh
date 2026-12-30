@@ -22,6 +22,8 @@ unload() {
 
 chip_off() { # and its controller nobody's
 	pinctrl get $WL_ON | grep -q WL_ON || { echo "no WL_ON at GPIO $WL_ON: this knows the Cardputer Zero (Raspberry Pi CM0) only"; return 1; }
+	# (a program that has it mapped keeps it, whoever is given it then: two at once on one controller)
+	! grep -qs /dev/uio /proc/[0-9]*/maps || { echo "a program still uses the Wi-Fi chip: end that first"; return 1; }
 	unload || return 1
 	for d in mmc-bcm2835 uio_pdrv_genirq; do [ ! -e $P/$d/$HOST ] || echo $HOST > $P/$d/unbind; done
 	pinctrl set $WL_ON op dl

@@ -62,7 +62,7 @@ void Cyw43Rx::start(const Cyw43Config &c, const Cyw43Answers *a) {
     } catch (const std::exception &) {
       if (n == 3)
         throw;
-      shut(), reset();
+      shut(), lost();
     }
   }
 }
@@ -169,7 +169,7 @@ void Cyw43Rx::hop_now(int entry) {
   if (entry < 0 || static_cast<size_t>(entry) >= _entries)
     throw std::runtime_error("hop_now: no such centre");
   ops({{kWrite32, kHopFreq, static_cast<uint32_t>(entry)}, {kWrite32, kSeq, ++_seq}});
-  for (const double t = now_s(); get(kDone) != _seq;)
+  for (const double t = now_s(); get(kDone) != _seq; std::this_thread::sleep_for(std::chrono::microseconds(50))) // (others want the chip too)
     if (now_s() - t > 0.5)
       throw std::runtime_error("the chip does not hop");
 }

@@ -20,8 +20,9 @@ public:
   void boot();
   void off(); // no power
   bool booted() const { return _booted; }
+  void lost() { _booted = false; } // it does not answer as it should: the next one to open it starts it anew
 
-  // One at a time: for several of these in a row, hold it. A long read gives way in between (ring())
+  // One at a time: for several of these in a row, hold it. A long read gives way in between (give_way())
   class Turn {
   public:
     explicit Turn(Cyw43Host &h) : _h(h) { _h._wait++, _h._m.lock(), _h._wait--; }
@@ -61,6 +62,7 @@ private:
   void until(int a, uint32_t mask, uint32_t want, double secs, const char *what);
   void clock(double hz);
   void lines(); // the controller's command and data lines anew
+  [[noreturn]] void broken(int fn, const std::string &why);
   uint32_t command(int n, uint32_t arg, int resp, bool check, uint32_t mode = 0);
   uint8_t io(bool write, int fn, uint32_t a, uint8_t v = 0);
   void data(bool write, int fn, uint32_t a, void *p, unsigned n, bool fixed = false);

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only AND ISC
+// (ISC: how the chip's cores are reset, its firmware started and its messages packed follows Linux's brcmfmac: ../LICENSES/brcmfmac-ISC.txt)
 #include "cyw43_host.h"
 
 #include <algorithm>
@@ -145,22 +146,39 @@ void Cyw43Host::clock(double hz) {
   _two_clocks = 2.5 * 2 * div / kBase;
 }
 
-void Cyw43Host::lines() { wr(kC1, rd(kC1) | kResetLines), until(kC1, kResetLines, 0, .1, "its lines do not get free"); }
+void Cyw43Host::lines() {
+  wr(kC1, rd(kC1) | kResetLines);
+  for (const double e = now_s() + .1; (rd(kC1) & kResetLines) && now_s() < e;) {
+  }
+}
+
+// After any failure, so that the next command begins afresh: both sides forget what they were at. fn: whose transfer the card is to give up
+void Cyw43Host::broken(int fn, const std::string &why) {
+  char b[60];
+  std::snprintf(b, sizeof b, " (%08x, %08x)", rd(kInt), rd(kState));
+  lines();
+  if (fn) {
+    try {
+      io(true, 0, 6, static_cast<uint8_t>(fn));
+    } catch (const std::exception &) { // (then the chip is gone: that shows)
+    }
+    lines();
+  }
+  fail(why + b);
+}
 
 uint32_t Cyw43Host::command(int n, uint32_t arg, int resp, bool check, uint32_t mode) {
-  until(kState, mode ? 3 : 1, 0, .1, "busy");
+  for (const double e = now_s() + .1; rd(kState) & (mode ? 3 : 1);)
+    if (now_s() > e)
+      broken(0, "busy");
   wr(kInt, ~0x100u), wr(kArg, arg);
   wr(kCmd, static_cast<uint32_t>(n) << 24 | static_cast<uint32_t>(resp) << 16 | (check ? 0x180000u : 0) | mode);
   uint32_t i;
   for (const double e = now_s() + .2; !((i = rd(kInt)) & (kCmdDone | kErr));)
     if (now_s() > e)
-      fail("a command does not end");
-  if (i & kErr) {
-    lines();
-    char b[60];
-    std::snprintf(b, sizeof b, "command %d: error %04x", n, i >> 16);
-    fail(b);
-  }
+      broken(0, "a command does not end");
+  if (i & kErr)
+    broken(0, "command " + std::to_string(n) + " fails");
   wr(kInt, kCmdDone);
   return rd(kResp);
 }
@@ -175,12 +193,17 @@ uint8_t Cyw43Host::io(bool write, int fn, uint32_t a, uint8_t v) {
 void Cyw43Host::data(bool write, int fn, uint32_t a, void *p, unsigned n, bool fixed) {
   const bool blocks = fn == 1 && n > kBlock;
   const unsigned size = blocks ? kBlock : n, count = blocks ? n / kBlock : 1;
-  if (!n || n % 4 || (blocks ? n % kBlock || count > 511 : n > 512))
+  if (!n || (n % 4 && n != 2) || (blocks ? n % kBlock || count > 511 : n > 512))
     fail("a transfer of " + std::to_string(n) + " bytes");
-  until(kState, 3, 0, .1, "busy before data");
+  for (const double e = now_s() + .1; rd(kState) & 3;)
+    if (now_s() > e)
+      broken(fn, "busy before data");
   wr(kBlk, count << 16 | size);
-  command(53, uint32_t{write} << 31 | static_cast<uint32_t>(fn) << 28 | uint32_t{blocks} << 27 | uint32_t{!fixed} << 26 | a << 9 | (blocks ? count : size & 511), 2, true,
+  const uint32_t r = command(53, uint32_t{write} << 31 | static_cast<uint32_t>(fn) << 28 | uint32_t{blocks} << 27 | uint32_t{!fixed} << 26 | a << 9 | (blocks ? count : size & 511), 2, true,
           1u << 21 | (blocks ? 0x22u : 0) | (write ? 0 : 0x10u));
+  if (r & 0xcb00)
+    broken(fn, "it refuses a transfer");
+  const unsigned words = (size + 3) / 4; // (of 2 bytes too: the controller's buffer has whole words, the length says how many count)
   auto *w = static_cast<uint32_t *>(p);
   // (its state, not its interrupts: when two blocks are there already, that is one)
   const uint32_t ready = write ? 1u << 10 : 1u << 11;
@@ -188,27 +211,20 @@ void Cyw43Host::data(bool write, int fn, uint32_t a, void *p, unsigned n, bool f
   for (unsigned c = 0; c < count; c++) {
     for (unsigned spin = 0; !(state & ready);)
       if (++spin % 64 == 0)
-        if (const uint32_t i = rd(kInt); (i & kErr) || spin > 1000000) {
-          char b[80];
-          std::snprintf(b, sizeof b, "data, block %u of %u: %s %04x", c, count, i & kErr ? "error" : "none", i >> 16);
-          io(true, 0, 6, static_cast<uint8_t>(fn)), lines(); // (abort)
-          fail(b);
-        }
+        if ((rd(kInt) & kErr) || spin > 1000000)
+          broken(fn, "no data in block " + std::to_string(c) + " of " + std::to_string(count));
     if (write)
-      for (unsigned k = 0; k < size / 4; k++)
+      for (unsigned k = 0; k < words; k++)
         fifo = *w++;
     else
-      for (unsigned k = 0; k < size / 4; k++)
+      for (unsigned k = 0; k < words; k++)
         *w++ = fifo;
   }
-  for (const double e = now_s() + .2; !(rd(kInt) & kDataDone);)
-    if ((rd(kInt) & kErr) || now_s() > e) {
-      const uint32_t i = rd(kInt);
-      lines();
-      char b[60];
-      std::snprintf(b, sizeof b, "the data's end: error %04x", i >> 16);
-      fail(b);
-    }
+  for (const double e = now_s() + .2; !(rd(kInt) & (kDataDone | kErr)) && now_s() < e;) {
+  }
+  // (an error counts also when it comes together with the end: what was written has not arrived then)
+  if (const uint32_t i = rd(kInt); (i & kErr) || !(i & kDataDone))
+    broken(fn, "a transfer fails at its end");
   wr(kInt, kDataDone | 0x30);
 }
 
@@ -228,27 +244,15 @@ uint32_t Cyw43Host::get32(uint32_t a) {
 }
 void Cyw43Host::put32(uint32_t a, uint32_t v) { window(a), data(true, 1, (a & 0x7fff) | kWord, &v, 4); }
 
-void Cyw43Host::put16(uint32_t a, uint16_t v) { // (two bytes at once: the controller fills its buffer by words, the length says how many count)
-  window(a);
-  until(kState, 3, 0, .1, "busy before data");
-  wr(kBlk, 1u << 16 | 2);
-  command(53, 1u << 31 | 1u << 28 | 1u << 26 | (a & 0x7fff) << 9 | 2, 2, true, 1u << 21);
-  until(kState, 1u << 10, 1u << 10, .1, "no room");
-  _r[kData / 4] = v;
-  until(kInt, kDataDone | kErr, kDataDone, .2, "the data's end");
-  wr(kInt, kDataDone | 0x30);
+void Cyw43Host::put16(uint32_t a, uint16_t v) {
+  uint32_t w = v;
+  window(a), data(true, 1, a & 0x7fff, &w, 2);
 }
 
 uint16_t Cyw43Host::get16(uint32_t a) {
-  window(a);
-  until(kState, 3, 0, .1, "busy before data");
-  wr(kBlk, 1u << 16 | 2);
-  command(53, 1u << 28 | 1u << 26 | (a & 0x7fff) << 9 | 2, 2, true, 1u << 21 | 0x10);
-  until(kState, 1u << 11, 1u << 11, .1, "no data");
-  const uint32_t v = _r[kData / 4];
-  until(kInt, kDataDone | kErr, kDataDone, .2, "the data's end");
-  wr(kInt, kDataDone | 0x30);
-  return static_cast<uint16_t>(v);
+  uint32_t w = 0;
+  window(a), data(false, 1, a & 0x7fff, &w, 2);
+  return static_cast<uint16_t>(w);
 }
 
 void Cyw43Host::memory(bool write, uint32_t a, void *p, size_t n) {

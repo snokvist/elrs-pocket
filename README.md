@@ -228,7 +228,7 @@ packaging/package.sh build-arm64 out && rsync -a --delete out/ pi@BOARD:elrs-poc
 ```
 
 Nothing in it is made for one kernel: the Wi-Fi's SD controller is given to `elrs-radio` by the kernel's own `uio_pdrv_genirq`, and `chip/cyw43_host.cpp` drives it, and
-loads the Wi-Fi firmware that is installed. (It was tried with 6.18.39+rpt-rpi-v8 only.) That takes more of the CPU than a driver in the kernel did: see below. How the chip
+loads the Wi-Fi firmware that is installed. (It was tried with 6.18.39+rpt-rpi-v8 only.) That takes more of the CPU than a driver in the kernel did: see the table above. How the chip
 is made to do this: [waybeam-sdr's cypress/](https://github.com/snokvist/waybeam-sdr/tree/main/cypress), which still has that driver.
 
 ## How it is made

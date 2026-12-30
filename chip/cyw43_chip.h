@@ -36,7 +36,6 @@ protected:
   static constexpr uint32_t kCarrier = 1u << 31 | (kCarrierI & 255) << 8 | (kCarrierQ & 255), kIq = 1u << 31 | (kIqA & 1023) | (kIqB & 1023) << 16;
   static constexpr uint32_t kDigital = 62, kDelay = 22;
   static constexpr uint32_t stages_word(int stages) { return (((1u << stages) - 1) << 8 | 0x0F) << 16 | 0x7F18; } // of the amplifier's eight
-  std::mutex _one; // at a time: what an answer to ops() says is the last request's
   int _ops = -1; // 0: open
 
   // Samples: a ring in the chip's memory, and the word that says how many bytes went into it. read_ring() waits up to 0.1 s for 8 KiB, and gives what is
@@ -49,6 +48,7 @@ protected:
   static std::array<uint16_t, 48> tune(int mhz); // the registers for a carrier there
   void open();
   void close();
+  void lost();  // after a failure: closes it, and the next open() starts the chip anew
   void reset(); // the chip off and on, with its firmware: 0.4 s
   void poke();  // any request to the firmware runs the hook; it is not answered
   void ops(const std::vector<Op> &o, uint32_t *r = nullptr, size_t n = 0);

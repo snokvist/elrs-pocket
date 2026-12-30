@@ -61,8 +61,8 @@ bool Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &fi
       reset(), open();
       for (const double t = now(); (get(kMacReset) & 1) && now() - t < 1.5;)
         sleep_ms(50);
-    } catch (const std::exception &) { // (the chip can go away in the middle of it: cyw43_chip.h)
-      _running = false, close();
+    } catch (const std::exception &) { // (whatever it was: from its power on)
+      _running = false, lost();
       if (n == 3)
         throw;
     }
