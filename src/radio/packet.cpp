@@ -102,10 +102,6 @@ bool Unpacker::full(const uint8_t *b, bool sixteen, Channels &out) {
     _doubt = true;
   const bool alone = sixteen && !second && _row >= kRow16;
   _row = second ? 0 : _row + 1, _both |= second;
-  // The sets take turns: when every other packet is skipped only one of them can come for a while (0.4 s at most). With 16 channels the second has no sticks, and
-  // old ones are not said again and again
-  _since = second ? _since + 1 : 0, _skipped &= second;
-  const bool old = sixteen && _skipped && _since > 4;
   if (_doubt || alone)
     return false;
   for (size_t i = 0; i < 4; i++)
@@ -119,8 +115,6 @@ bool Unpacker::full(const uint8_t *b, bool sixteen, Channels &out) {
   out = _ch;
   if (!sixteen && (_known >> 8 != 3 || _ota == 4))
     out[12] = kMid; // (8 channels: there is none; nor in version 4 with 12)
-  if (old)
-    return false;
   // That there are only 8 no packet says: some are waited for, in case that there are 12 and the other set was lost. And with both sets known a few
   // as well: another model's sync packets can come before the last one's sticks have ended
   return _known >> 8 == 3 ? _heard >= kBoth : !sixteen && _heard >= kFirst;

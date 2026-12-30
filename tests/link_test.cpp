@@ -518,41 +518,6 @@ static void test_arming_ratio() { // "wide" switches when every fourth packet is
   CHECK(out[4] == crsf::kHigh && out[5] == 191 + 21 * 1601 / 63 && out[6] == out[5]); // (numbers 32 and 33: AUX2 and AUX3)
 }
 
-// Every other packet can be the receiver's answer, and is skipped (Follower::Slot::sure). Only one of the two sets comes then, up to 64 times in a row
-static void test_skipped() {
-  crsf::Channels out;
-  uint8_t b[kFullBytes] = {0};
-  Unpacker un(4);
-  const auto give = [&](bool second, bool sixteen, uint8_t value) {
-    b[0] = static_cast<uint8_t>(second << 6), std::fill(b + 1, b + 11, value);
-    return un.full(b, sixteen, out);
-  };
-  for (const bool sixteen : {false, true}) {
-    un.forget(), un.sync(sixteen), un.sync(sixteen);
-    for (int i = 0; i < 20; i++)
-      give(i & 1, sixteen, 0x11);
-    CHECK(give(false, sixteen, 0x11));
-    const auto was = out;
-    un.sync(sixteen);
-    int first = 0, second = 0;
-    for (int i = 0; i < 64; i++)
-      un.skip(), first += give(false, sixteen, 0x22);
-    CHECK(first == 64 && out[0] != was[0]); // the sticks go on, and it is not taken for a link with 8 channels ..
-    for (int i = 0; i < 64; i++)
-      un.skip(), second += give(true, sixteen, 0x33);
-    CHECK(sixteen ? second <= 2 : second == 64); // .. and with 16, where the second set has none, old sticks are not said again and again
-    un.skip();
-    CHECK(give(false, sixteen, 0x44) && give(true, sixteen, 0x44) && give(false, sixteen, 0x44) && give(true, sixteen, 0x44));
-  }
-  un.forget(), un.sync(true), un.sync(true);
-  int all = 0; // (nothing is skipped: packets that are lost change nothing)
-  for (int i = 0; i < 20; i++)
-    give(i & 1, true, 0x11);
-  for (int i = 0; i < 20; i++)
-    all += give(true, true, 0x11);
-  CHECK(all == 20);
-}
-
 static void test_pieces() { // what the flight controller says, out of the receiver's answers
   const auto good = [](crsf::Frame f) { f.push_back(0); for (int c = 0; c < 256; c++) { f.back() = static_cast<uint8_t>(c); if (crsf::Frame g = f; crsf::for_radio(g)) return f; } return crsf::Frame{}; };
   const crsf::Frame a = good({0xC8, 10, 0x08, 0, 168, 0, 21, 0, 1, 44, 88}), ea = [&] { auto f = a; f[0] = 0xEA; return f; }();
@@ -1386,7 +1351,7 @@ static void test_heard() {
 
 int main() {
   std::signal(SIGPIPE, SIG_IGN); // (as the app has it)
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_arming(), test_arming_ratio(), test_version4(), test_anew(), test_skipped(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_arming(), test_arming_ratio(), test_version4(), test_anew(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

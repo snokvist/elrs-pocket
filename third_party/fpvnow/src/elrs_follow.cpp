@@ -41,7 +41,6 @@ struct Follower::Impl {
   std::vector<int> syms;
   const uint16_t own; // the phrase's seed
   uint16_t seed = 0;
-  bool ratio_sure = true; // Slot::sure
   int nonce0 = 0, index0 = 0, ratio = 0, switches = 0, model = -1;
   long k = 0;                 // the next slot, counted from the sync packet's
   double at = 0, period = 0;  // where slot k begins, in samples; from one to the next
@@ -70,7 +69,6 @@ struct Follower::Impl {
   // (The low 6 bits of the UID's last byte are changed by the radio's model match. The seed, which is made of the same byte, is not: it says whose it is)
   bool is_ours(const uint8_t *b, uint16_t q) const { return q == own && (ota == 4 || b[4] == uid[3]) && b[5] == uid[4] && ((b[6] ^ uid[5]) & 0xC0) == 0; }
   void take_sync(const uint8_t *b) {
-    ratio_sure = true;
     const int how = b[ota == 4 ? 4 : 3], r = how >> 1 & 7, changed = b[6] ^ uid[5]; // (in version 4 b[3] is the rate)
     ratio = r ? 1 << (8 - r) : 0, switches = how & 1, model = changed ? ~changed & 63 : -1;
   }
@@ -195,10 +193,7 @@ struct Follower::Impl {
         st.sent++, st.read += s.ok;
         last <<= 1, last[0] = s.ok, in_last = std::min<size_t>(in_last + 1, 100);
       }
-      // (a new ratio is said in the second or third packet on a channel, whichever it is, or anywhere on the sync channel)
-      if (const int place = s.nonce % m->hop_every; ota == 4 && !s.telemetry && !s.ok && (place == 1 || place == 2 || s.channel == sync_channel(ota)))
-        ratio_sure = false;
-      s.sure = ratio_sure || s.nonce % 2;
+      s.sure = ota == 3 || s.nonce % 2 || (s.ok && s.type == kSync);
       if (tuned)
         slots.push_back(s);
       at += period, k++, begun = false;

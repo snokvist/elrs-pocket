@@ -18,7 +18,7 @@
 // ANSWER_TURNS="A B": A answers, then B that do not come, and so on; each time it says one % less. WANDER: they come up to 0.04 ms earlier, each at another time. DEAF: at that answer slot it gets no samples.
 // VERSION=4: the radio and the receiver out there are ExpressLRS 4's. A packet whose checksum is not right for its slot is "stale" in both.
 // BOOST: (version 4) in the second half of each part of HEAR one packet in so many is a real receiver's answer; the sync packet that said so was not heard, nor
-// is any after it. Read as sticks it would say armed.
+// is any after it. Read as sticks it would say armed. BOOST_HEARD: all sync packets are heard, and say nothing of it: it is the receiver that has missed one.
 // HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
 #include <bit>
@@ -351,13 +351,13 @@ std::vector<int8_t> heard() {
           b[4] = s[3] & 15, b[3] = static_cast<uint8_t>(rate == 500 ? 29 : rate == 333 ? 28 : rate == 250 ? 27 : rate == 50 ? 21 : 23);
       } else if (full) {
         const bool other = second && set != 8;
-        second = !second, b[0] = static_cast<uint8_t>((other ? 0x40 : 0) | (whose == 5 ? 0x80 : 0));
+        second ^= !(ratio && (k & 255) % static_cast<unsigned>(ratio) == 0), b[0] = static_cast<uint8_t>((other ? 0x40 : 0) | (whose == 5 ? 0x80 : 0));
         four(1, set == 16 && other ? 8 : 0, 1), four(6, set == 16 ? (other ? 12 : 4) : (other ? 9 : 5) - (g_ota == 4), 1);
       } else {
         four(1, 0, 0), b[6] = static_cast<uint8_t>(k % 7 << 3 | (k % 7 || whose == 2 ? 0 : 5) | (whose == 5 ? 0x80 : 0)); // (AUX2 high, the others low)
       }
-      const bool lost = k == from + 1 || (k > from && (b[0] & 3) == kSync);
-      if (more && k > from + 1 && (k & 255) % more == 0) {
+      const bool lost = !std::getenv("BOOST_HEARD") && (k == from + 1 || (k > from && (b[0] & 3) == kSync));
+      if (more && k > from + 1 && (k & 255) % more == 0 && (b[0] & 3) != kSync) {
         std::fill(b, b + kFullBytes, uint8_t{0xEE});
         if (full)
           b[0] = 0x80, b[1] = 61, b[2] = 72 | 128, b[3] = 99, b[4] = 28;

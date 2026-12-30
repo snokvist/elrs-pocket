@@ -111,6 +111,7 @@ static void follow(int rate, float weak, double ppm, bool away, const char *phra
       CHECK(std::abs(static_cast<double>(s.at) - 1000 - static_cast<double>(k) * period) < 0.1e-3 * fs + 0.5 * jitter * fs);
       tlm += s.telemetry;
       if (s.telemetry) CHECK(k % 8 == 0);
+      if (s.ok) CHECK(s.sure == (ota == 3 || k % 2 || s.type == kSync)); // (an answer of version 4 has an even number)
       if (s.ok) { // said right after its end, not when its time is over
         CHECK(static_cast<double>(t + x.size()) - (1000 + (static_cast<double>(k) + (k % 3 - 1) * jitter / (m.slot_us * 1e-6)) * period + m.burst_s() * fs) < static_cast<double>(x.size()) + 0.1e-3 * fs);
         CHECK(std::abs(s.dbfs - 10 * std::log10(1 / (weak * weak) + 2 * noise * noise)) < 0.7f);

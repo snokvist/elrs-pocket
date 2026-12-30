@@ -42,9 +42,9 @@ public:
     uint8_t nonce = 0; // the link's packet counter
     bool telemetry = false; // the transmitter listens in this one
     bool ok = false;   // read, and it is this link's; the rest only then
-    // False: it can be the receiver's answer, and no packet with sticks. In version 4 the two look the same, and only the telemetry ratio tells them apart. The
-    // radio changes it at times (to 1:2 while it sends its receiver something), and says so in a single sync packet: when one that can have been that is
-    // missed, no packet with an even number is sure until the next sync packet. (Answers never have odd ones)
+    // False: it can be the receiver's answer. In version 4 that has the type, the channel and the checksum of a packet with sticks, and the telemetry ratio does not tell
+    // them apart for certain: a new one is said in a single sync packet, which we or the receiver can miss. But an answer always has an even number, and the number
+    // is in the checksum: what has an odd one is the radio's. So are sync packets
     bool sure = true;
     int type = 0;      // kSticks ..
     uint8_t bytes[kBytes] = {0};

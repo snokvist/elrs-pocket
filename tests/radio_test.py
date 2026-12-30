@@ -244,10 +244,26 @@ def hears(name, hear, secs, want, **env):
     r.check(all(abs(a - b) < 3 for c in out for a, b in zip(c, sticks)), f"wrong sticks: {[c[:5] for c in out if any(abs(a - b) > 2 for a, b in zip(c, sticks))][:4]}")
     r.check(all(c[4] < 992 for c in out), f"armed, {sum(c[4] >= 992 for c in out)} times")
     for (aux, least) in want:
+        least = least * 0.45 if V4 else least  # (every other packet counts)
         n = sum(all(b is None or abs(a - b) < 9 for a, b in zip(c[4:], aux)) for c in out)
         r.check(n >= least, f"{n} frames of {len(out)} with {aux}; others: {[c[4:] for c in out][:: max(1, len(out) // 5)]}")
     odd = sum(not any(all(b is None or abs(a - b) < 9 for a, b in zip(c[4:], aux)) for aux, _ in want) for c in out)
     r.check(odd <= len(want) - 1, f"{odd} frames as none of them")
+    r.end()
+
+
+def EIGHT(cases):  # in version 4 those with more than 8 channels are for too_many()
+    return [c for c in cases if not V4 or all(int(p.split()[1]) <= 8 for p in c[1].split(","))]
+
+
+def too_many(channels, rate):
+    # version 4: only every other packet is sure, and AUX1 or the sticks are in every other one: it says so, and hands nothing wrong on
+    r = Radio(f"{channels} channels at {rate} Hz", HEAR=f"{rate} {channels} 6", RATIO="32")
+    r.say("source keys", "mode rx")
+    r.feed(None, 5.5)
+    r.check([a[:4] for _, a in r.lines("error")] == [["the", "radio", "sends", "more"]] and r.lines("state")[-1][1] == ["off"], f"it says {r.lines('error')}, {r.lines('state')[-1:]}")
+    out = [[int.from_bytes(f[3:25], "little") >> 11 * i & 2047 for i in range(16)] for f in frames(r.back.replace(b"\xee\x18", b"\xc8\x18"), 0x16)]
+    r.check(all(all_near(c, [600, 704, 184, 800, 192, 1800, 904, 1000]) for c in out) and (channels == 12 or not out), f"channels come out: {out[:2]}")
     r.end()
 
 
@@ -306,6 +322,7 @@ def models(name, hear, models, wanted, secs, state, least, later=None, only=None
     # the radio's Model Match: which models' channels are handed on. Model 5's say armed, the others' do not. state: what the app is told, one after another.
     # only: the channels from the fifth on that there may be, whole: nothing of one model in another's
     r = Radio(name, HEAR=hear, MODELS=models)
+    least = least * 0.45 if V4 else least
     r.say("source keys", f"models {wanted}", "mode rx")
     r.feed(None, secs)
     if later:
@@ -338,7 +355,6 @@ HYBRID = [191, 1792, 191, 191, 191, 191, 191, 191, 992, 992, 1792, None]
 
 if V4:  # (AUX1 is a channel as the others at 333 and 100 Hz, and channel 14 says "armed", but with 16 there is no room for it)
     L8 = [192, 1800, 904, 1000, 191, 191, 191, 191, 992, 191, 1792, None]
-    L12 = [192, 1800, 904, 1000, 1104, 1200, 1304, 1400, 992, 191, 1792, None]
     HYBRID = HYBRID[:9] + [191] + HYBRID[10:]
 
 
@@ -766,16 +782,16 @@ def new_phrase():
 
 ANY = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate, too_long, input_ends, stop_in_wait, timing]
 tests = [short_silence, armed_in_start, stopped, count, in_turns, other_rate] if V4 else ANY
-tests += [lambda a=a: hears(*a) for a in (
+tests += [lambda a=a: hears(*a) for a in EIGHT((
     ("hears 8 channels", "333 8 2.5", 4, [(L8, 700)]), ("hears 12", "333 12 2.5", 4, [(L12, 700)]), ("hears 16", "333 16 2.5", 4, [(L16, 700)]), ("hears 100 Hz", "100 16 5", 7, [(L16, 420)]),
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
-    ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
+    ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)])))]
 # A real receiver's answers where RECEIVE does not expect them: never sticks, never armed; and the sticks go on
 LOST = lambda l: l[:10] + [None, None]  # (some packets do not come: the quality, channel 15, goes down)
 if V4:
-    tests += [lambda a=a, n=n: hears(f"{a[0]}, and 1 in {n} is a real receiver's", *a[1:], RATIO="64", BOOST=str(n)) for n in (2, 4) for a in (
-        ("hears 8 channels", "333 8 5", 6.5, [(LOST(L8), 950)]), ("hears 12", "333 12 5", 6.5, [(LOST(L12), 950)]), ("hears 16", "333 16 5", 6.5, [(L16, 700)]),
-        ("hears 500 Hz", "500 0 4", 5.5, [(LOST(HYBRID), 1100)]), ("hears 50 Hz", "50 0 8", 9.5, [(LOST(HYBRID), 170)]))]
+    tests += [lambda a=a: too_many(*a) for a in ((12, 333), (16, 333), (12, 100), (16, 100))] + [lambda a=a, n=n, m=m: hears(f"{a[0]}, and 1 in {n} is a real receiver's{', that missed it' if m else ''}", *a[1:], RATIO="64", BOOST=str(n), **m) for m in ({}, {"BOOST_HEARD": "1"}) for n in (2, 4) for a in (
+        ("hears 8 channels", "333 8 5", 6.5, [(LOST(L8), 1200)]), ("hears 100 Hz", "100 8 8", 9.5, [(LOST(L8), 550)]),
+        ("hears 500 Hz", "500 0 4", 5.5, [(LOST(HYBRID), 1500)]), ("hears 50 Hz", "50 0 8", 9.5, [(LOST(HYBRID), 280)]))]
 OTHER, OURS = ["model 5", "state other"], ["model none", "state locked"]
 BATTERY = b"\xc8\x0a\x08" + bytes([0, 168, 0, 21, 0, 1, 44, 88])
 BATTERY += bytes([crc(BATTERY[2:])])
@@ -785,7 +801,7 @@ tests += [lambda a=a: answers(*a) for a in (
     ("no answers when they are off", "500 0 2.5", 8, 4, 0, "off"), ("no answers when the radio wants none", "500 0 2.5", 0, 4, 0),
     ("no answers for another model", "500 0 2.5", 8, 4, 0, "on", "5", "2"), ("answers for the model that is wanted", "500 0 2.5", 8, 4, 80, "on", "5", "5"),
     ("answers with a battery", "500 0 2.5", 4, 4, 180, "on", "-1", "none", (BATTERY,)), ("answers with a battery, 333 Hz", "333 8 2.5", 4, 4, 120, "on", "-1", "none", (BATTERY,)))]
-tests += [models_new_phrase] + [lambda a=a: models(*a) for a in (
+tests += [models_new_phrase] + [lambda a=a: models(*a) for a in EIGHT((
     ("another model", "500 0 2.5", "5", "none", 4, OTHER, 0), ("another model, 333 Hz", "333 8 2.5", "5", "3 62", 4, OTHER, 0),
     ("the model that is wanted", "500 0 2.5", "5", "3 5", 4, ["model 5", "state locked"], 700), ("Model Match off", "500 0 2.5", "-1", "3", 4, OURS, 700),
     ("another model meanwhile", "500 0 1.5, 500 0 1.5, 500 0 1.5", "-1 5 -1", "none", 6, OURS + OTHER + OURS, 700),
@@ -794,7 +810,7 @@ tests += [models_new_phrase] + [lambda a=a: models(*a) for a in (
     ("16 channels, then another with 8", "333 16 1.5, 333 8 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L16), A2(L8)]),
     ("8 channels, then another with 16", "333 8 1.5, 333 16 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L8), A2(L16)]),
     ("12 channels, then another with 12", "333 12 1.5, 333 12 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L12), A2(L12)]),
-    ("accepted meanwhile", "500 0 4.5", "5", "none", 3, OTHER + ["state locked"], 200, "5"), ("no more accepted", "500 0 5", "2", "2", 3, ["model 2", "state locked", "state other"], 150, "none"))]
+    ("accepted meanwhile", "500 0 4.5", "5", "none", 3, OTHER + ["state locked"], 200, "5"), ("no more accepted", "500 0 5", "2", "2", 3, ["model 2", "state locked", "state other"], 150, "none")))]
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
 # (Version 4: its pieces have 5 bytes and 1 in turns, so the bit has to be back before the next answer, or both sides count them differently. It always is at the ratios
 # this program uses; the "Full" rates of version 3 are the same)
