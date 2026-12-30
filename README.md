@@ -28,15 +28,16 @@ elrs-pocket makes and reads the LoRa signal in software.
 | | ExpressLRS 3.x | ExpressLRS 4.x |
 |---|---|---|
 | **TRANSMIT** to a real receiver | yes, all six rates | yes, all six rates |
-| **RECEIVE** from a real radio | yes, all six rates | **experimental:** only tried with made signals. 8 channels only at 100 and 333 Hz |
-| **Answering** the radio | yes, all six rates | **experimental:** only tried with made signals |
+| **RECEIVE** from a real radio | yes, all six rates | yes, all six rates. 8 channels only at 100 and 333 Hz |
+| **Answering** the radio | yes, all six rates | yes, all six rates |
 
 - At 500 Hz it read 223,872 of 223,995 packets from a radio in the same room, over ten minutes, while answering it at the lowest power.
 - From the sticks at the serial port to a real receiver's output: 22 to 28 ms at 50 Hz, 5 ms at 500 Hz (medians). From a source that follows its timing frames 13 and 4 ms; a real radio has not been tried there.
+- What it received on 4.x came from a transmitter module with the official ExpressLRS 4.1.0, a few seconds at each rate and five minutes at 500 Hz. A computer moved its sticks; a whole radio with 4.x has not been tried.
 - One damaged packet alone neither arms nor disarms. That is shown in tests only: none can be made to come over the air.
 
-One board was used for all of it, with receivers in the same building. The way the app runs the Wi-Fi chip is new since 2026-12-30, and most of this was measured before. Since then: 3.x, TRANSMIT at all six rates,
-RECEIVE at 50, 250 and 500 Hz, and two minutes of answering at 500 Hz. [Every test, and what has not been tried](docs/measurements.md)
+One board was used for all of it, with receivers in the same building. The way the app runs the Wi-Fi chip is new since 2026-12-30, and most of this was measured before. Since then: TRANSMIT on 3.x and 4.x and RECEIVE
+on 4.x at all six rates, RECEIVE on 3.x at 50, 250 and 500 Hz, and answering at 500 Hz for two minutes on 3.x and five on 4.x. [Every test, and what has not been tried](docs/measurements.md)
 
 ## Install
 
