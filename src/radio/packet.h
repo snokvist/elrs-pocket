@@ -16,8 +16,8 @@
 #include "elrs_follow.h"
 
 // A stick packet's channels. Four sticks and AUX1 are in every packet, AUX2 to AUX8 come in turns.
-// Version 4 says "armed" by itself, and the radio may take it from another switch than AUX1: it is channel 14 then, but not on a link with 16 channels, which has
-// no room for it. At the rates with 13 bytes AUX1 is a channel as any other there
+// Version 4 says "armed" by itself, and the radio may take it from another switch than AUX1: it is channel 14 then.
+// At the rates with 13 bytes AUX1 is a channel as any other there
 class Unpacker {
 public:
   explicit Unpacker(int ota = 3) : _ota(ota) {}
@@ -29,16 +29,18 @@ public:
   bool packet(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, crsf::Channels &out, bool hybrid = true);
   // The same for one of 13 bytes. sixteen: the link sends 16 channels in turns (Follower::Status::switches), not 8 or 12. Only a sync packet
   // says which it is, and a radio can be set to another while it sends: what does not look like the last one's is not handed on before the next one.
+  // One alone neither arms nor disarms here either. In version 4 that is "armed", and AUX1 when it has moved far. There only links with 8 channels are read.
   bool full(const uint8_t *b, bool sixteen, crsf::Channels &out);
   void sync(bool sixteen); // a sync packet has come, and says this: call it before full()'s next
   void forget() { _known = _heard = _row = _told = 0, _both = _doubt = _turning = false, _ch = crsf::at_rest(); } // the link is lost. (The next one can be at a rate that does not send them all)
 
 private:
   bool take(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, crsf::Channels &out);
+  bool take_full(const uint8_t *b, crsf::Channels &out);
   int _ota;
   bool _hybrid = true;
   crsf::Channels _ch = crsf::at_rest();
-  std::array<uint8_t, studio::elrs::kBytes> _held{}; // packet()'s, if _turning
+  std::array<uint8_t, studio::elrs::kFullBytes> _held{}; // if _turning: packet()'s, or full()'s
   uint8_t _held_nonce = 0;
   bool _turning = false;
   unsigned _known = 0, _heard = 0, _row = 0;            // _heard, _row: full()'s packets; those of the first set in a row
