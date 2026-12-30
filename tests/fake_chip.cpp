@@ -469,8 +469,8 @@ int Cyw43Chip::open_ring(uint32_t, uint32_t, uint32_t) {
   g_ring = f[0];
   return f[1];
 }
-std::string Cyw43Chip::find(std::string *) { return "here"; }
-std::string Cyw43Chip::find_soon(std::string *) { return "here"; }
+ssize_t Cyw43Chip::read_ring(int ring, void *to, size_t n) { return ::read(ring, to, n); }
+void Cyw43Chip::close_ring(int ring) { ::close(ring); }
 std::array<uint16_t, 48> Cyw43Chip::tune(int) { return {}; }
 void Cyw43Chip::open() { _ops = 1; }
 void Cyw43Chip::close() { _ops = -1; }

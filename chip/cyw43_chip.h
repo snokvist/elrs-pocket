@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The way to a CYW43439 with the driver of driver/: its memory, its start, and what its radio is told for a frequency. Root; after
-// tools/sdr-up.sh. What the receiver (cyw43.h) and the transmitter (cyw43_tx.h) have in common.
+// The way to a CYW43439: its memory, its start, and what its radio is told for a frequency. Root; after tools/sdr-up.sh. What the receiver (cyw43.h) and the transmitter (cyw43_tx.h) have in common.
 #pragma once
 
 #include <array>
@@ -37,21 +36,20 @@ protected:
   static constexpr uint32_t kCarrier = 1u << 31 | (kCarrierI & 255) << 8 | (kCarrierQ & 255), kIq = 1u << 31 | (kIqA & 1023) | (kIqB & 1023) << 16;
   static constexpr uint32_t kDigital = 62, kDelay = 22;
   static constexpr uint32_t stages_word(int stages) { return (((1u << stages) - 1) << 8 | 0x0F) << 16 | 0x7F18; } // of the amplifier's eight
-  std::string _dir; // the driver's debugfs directory
-  std::string _if;  // the network interface
   std::mutex _one; // at a time: what an answer to ops() says is the last request's
-  int _ops = -1;
+  int _ops = -1; // 0: open
 
-  int open_ring(uint32_t at, uint32_t bytes, uint32_t written); // samples to read(): a ring in the chip's memory, and the word that says how many bytes went into it
+  // Samples: a ring in the chip's memory, and the word that says how many bytes went into it. read_ring() waits up to 0.1 s for 8 KiB, and gives what is
+  // there by then in whole 512; -1 with EPIPE: the chip has lapped it
+  int open_ring(uint32_t at, uint32_t bytes, uint32_t written);
+  ssize_t read_ring(int ring, void *to, size_t n);
+  static void close_ring(int ring);
   static uint32_t gain_word(int step); // 0..32, 3 dB each: the receiver's gain as the chip's program takes it
   static double now();
-  static std::string find(std::string *ifname);
-  // The same, waiting for it: some time after a run the driver notices that the firmware stands still, and starts the chip anew by itself
-  static std::string find_soon(std::string *ifname);
   static std::array<uint16_t, 48> tune(int mhz); // the registers for a carrier there
   void open();
   void close();
-  void reset(); // the driver loads the chip's firmware anew: 3 to 4 s
+  void reset(); // the chip off and on, with its firmware: 0.4 s
   void poke();  // any request to the firmware runs the hook; it is not answered
   void ops(const std::vector<Op> &o, uint32_t *r = nullptr, size_t n = 0);
   uint32_t get(uint32_t addr);

@@ -32,7 +32,7 @@ Cyw43Tx::~Cyw43Tx() {
   } catch (const std::exception &) {
   }
   if (_ring >= 0)
-    ::close(_ring);
+    close_ring(_ring);
 }
 
 bool Cyw43Tx::start(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first) {
@@ -221,11 +221,11 @@ Cyw43TxPacket Cyw43Tx::listen(int place_of) { return {0x80000000u | static_cast<
 size_t Cyw43Tx::heard(int8_t *iq, size_t n) {
   if (_ring < 0)
     _ring = open_ring(kHeard, kHeardBytes, kCtl + 4 * 40);
-  const ssize_t r = ::read(_ring, iq, n);
+  const ssize_t r = read_ring(_ring, iq, n);
   if (r < 0 && errno == EAGAIN)
     return 0;
   if (r < 0)
-    throw std::runtime_error(std::string("wsdr_ring: ") + std::strerror(errno));
+    throw std::runtime_error(std::string("samples: ") + std::strerror(errno));
   return static_cast<size_t>(r);
 }
 
