@@ -74,6 +74,7 @@ static void test_packets() {
     uint8_t b[kBytes];
     Packer::Packet w;
     int syncs = 0, known_after = -1;
+    bool was = false; // armed, by the last packet with sticks
     for (unsigned k = 0; k < 2000; k++) {
       if (k % 20 == 0) {
         for (size_t i = 0; i < 4; i++)
@@ -89,7 +90,13 @@ static void test_packets() {
         syncs++;
         continue;
       }
-      const bool all = un.packet(b, static_cast<uint8_t>(k), 0, link_seed(uid), out);
+      const crsf::Channels before = out;
+      const bool all = un.packet(b, static_cast<uint8_t>(k), 0, link_seed(uid), out), first = (in[4] == crsf::kHigh) != was;
+      was = in[4] == crsf::kHigh;
+      if (first) { // (the one that arms or disarms is held, that one only)
+        CHECK(!all && (k == 0 || out == before));
+        continue;
+      }
       if (all && known_after < 0)
         known_after = static_cast<int>(k);
       for (size_t i = 0; i < 4; i++)
@@ -320,6 +327,81 @@ static void test_wide() { // "wide" switches: which one it is, the packet counte
     CHECK(out[4] == crsf::kHigh);
     for (int i = 0; i < 7; i++)
       CHECK(out[static_cast<size_t>(5 + i)] == 191 + i * (ratio ? 9 : 18) * 1601 / (ratio ? 63 : 127));
+  }
+}
+
+static void test_arming() { // one damaged packet that passes its CRC by chance must neither arm nor disarm, nor leave anything behind
+  const uint16_t seed = link_seed(uid_of_phrase("cardputer bench a"));
+  for (const bool wide : {false, true}) {
+    Unpacker un;
+    crsf::Channels out;
+    int n = 0; // the packet counter
+    const auto turn = [&](int k) { return wide ? ((k & 7) + (k >> 3 & 1)) % 8 : k % 7; };
+    // A packet: sticks all of that value; the switch whose turn it is at its place `at` (0: low)
+    const auto give = [&](bool armed, int stick = 512, int at = 0) {
+      uint8_t b[kBytes] = {0};
+      const uint64_t w = static_cast<uint64_t>(stick) * (1 | 1ull << 10 | 1ull << 20 | 1ull << 30);
+      for (int j = 0; j < 5; j++)
+        b[1 + j] = static_cast<uint8_t>(w >> (8 * j));
+      const int k = n++ & 255;
+      b[6] = static_cast<uint8_t>(armed << 7 | (wide ? at : turn(k) << 3 | at));
+      set_crc(b, wide ? static_cast<uint16_t>(seed ^ (k % 4 + 1) << 8) : seed);
+      return un.packet(b, static_cast<uint8_t>(k), 0, seed, out);
+    };
+    // 'A' armed, 'd' disarmed: what comes out of each packet; '-': nothing
+    const auto run = [&](const char *in) {
+      std::string s;
+      for (; *in; in++)
+        s += !give(*in == 'A') ? '-' : out[4] == crsf::kHigh ? 'A' : 'd';
+      return s;
+    };
+    const auto begin = [&](bool armed = false) { // a link that knows its switches
+      un.forget(), n = 0;
+      for (int i = 0; i < 16; i++)
+        give(armed);
+    };
+    for (const auto &[in, want] : std::vector<std::pair<const char *, std::string>>{{"ddAdd", "dd-dd"}, {"ddAAAdd", "dd-AA-d"}, {"dAdAdAd", "d-d-d-d"}, {"ddAAdAA", "dd-A-AA"}}) {
+      begin();
+      CHECK(run(in) == want);
+    }
+    begin(true);
+    CHECK(run("AAAdAAA") == "AAA-AAA");
+    CHECK(run("AAdddAA") == "AA-dd-A");
+    // The one that is dropped had other sticks, and another place for each switch in turn: nothing of it is there after that
+    for (int bad = 0; bad < 16; bad++) {
+      begin();
+      const crsf::Channels calm = out;
+      for (int i = 0; i < bad; i++)
+        give(false);
+      CHECK(!give(true, 1000, 5) && give(false) && out == calm);
+      for (int i = 0; i < 6; i++)
+        CHECK(give(false) && out == calm);
+      begin(true); // the same while armed: no throttle, no switch and no "disarmed" of it
+      const crsf::Channels armed = out;
+      for (int i = 0; i < bad; i++)
+        give(true);
+      CHECK(!give(false, 0, 5) && give(true) && out == armed);
+      for (int i = 0; i < 6; i++)
+        CHECK(give(true) && out == armed);
+    }
+    // The one that is confirmed counts, its switch too
+    begin();
+    const int which = turn(n);
+    CHECK(which < 7 && !give(true, 512, 5) && give(true));
+    CHECK(out[4] == crsf::kHigh && out[static_cast<size_t>(5 + which)] > crsf::kLow);
+    begin();
+    CHECK(!give(true));
+    un.forget();
+    for (int i = 0; i < 16; i++) // (forgotten: the next one is the first again, and arms with the second as any other)
+      give(false);
+    CHECK(run("Ad") == "-d");
+    un.forget(), n = 0, give(true), un.forget();
+    int calm = 0, armed = 0;
+    for (n = 0; !give(false);)
+      calm++;
+    for (un.forget(), n = 0; !give(true);) // a link that comes up armed is there as soon as one that does not
+      armed++;
+    CHECK(calm == armed && calm == 6 && out[4] == crsf::kHigh);
   }
 }
 
@@ -1143,7 +1225,7 @@ static void test_heard() {
 
 int main() {
   std::signal(SIGPIPE, SIG_IGN); // (as the app has it)
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_arming(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

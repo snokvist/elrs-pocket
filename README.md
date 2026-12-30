@@ -124,7 +124,8 @@ It hands on what it gets as soon as it can, as an ExpressLRS module and receiver
 - **A new rate:** a receiver stays at the rate it had last, and the one tried here did not look for others within 45 s. So before it sends, the app tells it
   on all the others where to go (0.5 s). The link then begins on the channel where receivers wait: most are there 0.1 s later, some after one more round of the channels (1 to 3 s). When the rate was changed it first waits until the receiver has given up the old link (4 s).
 
-**RECEIVE:** 1.9 ms from a packet's end to the serial port at 50 Hz, 1.4 at 250 (made packets, on the board).
+**RECEIVE:** 1.9 ms from a packet's end to the serial port at 50 Hz, 1.4 at 250 (made packets, on the board). At 50, 150, 250 and 500 Hz a change of AUX1, on or off, takes
+one packet with sticks more: a damaged one can pass its short checksum by chance, and one alone neither arms nor disarms.
 
 What is between a serial port and the air has realtime priority. With all four CPUs counting, or with four programs
 reading files, 99 % of the packets had the newest sticks (250 and 500 Hz); none was missed.
