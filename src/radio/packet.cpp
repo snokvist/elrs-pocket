@@ -23,6 +23,18 @@ constexpr unsigned kAll = 0x7f; // AUX2 to AUX8
 uint16_t link_seed(const Uid &u) { return static_cast<uint16_t>(((u[4] << 8 | u[5]) ^ 3) & 0x3FFF); }
 
 bool Unpacker::packet(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, Channels &out) {
+  const bool turns = (b[6] >> 7) != (_ch[4] == kHigh);
+  if (turns && !_turning) {
+    std::copy_n(b, _held.size(), _held.begin()), _held_nonce = nonce, _turning = true;
+    return false;
+  }
+  if (turns) // (it was true: its switch counts too)
+    take(_held.data(), _held_nonce, ratio, seed, out);
+  _turning = false;
+  return take(b, nonce, ratio, seed, out);
+}
+
+bool Unpacker::take(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, Channels &out) {
   int s[4];
   sticks_of(b, s);
   for (size_t i = 0; i < 4; i++)

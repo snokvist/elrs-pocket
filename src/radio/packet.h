@@ -20,15 +20,21 @@ class Unpacker {
 public:
   // nonce: the link's packet counter; ratio: 1 packet in so many is telemetry (0: none); seed: the link's.
   // True: every channel is known, and out holds them. Until each switch has been heard once it says false: a switch must not be guessed.
+  // One packet alone neither arms nor disarms: a damaged one can pass its CRC of 14 bits by chance, and none of it is true then. The first that says something
+  // else of AUX1 than what is known is held, all of it, and it says false; the next one with sticks says whether it counts.
   bool packet(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, crsf::Channels &out);
   // The same for one of 13 bytes. sixteen: the link sends 16 channels in turns (Follower::Status::switches), not 8 or 12. Only a sync packet
   // says which it is, and a radio can be set to another while it sends: what does not look like the last one's is not handed on before the next one.
   bool full(const uint8_t *b, bool sixteen, crsf::Channels &out);
   void sync(bool sixteen); // a sync packet has come, and says this: call it before full()'s next
-  void forget() { _known = _heard = _row = _told = 0, _both = _doubt = false, _ch = crsf::at_rest(); } // the link is lost. (The next one can be at a rate that does not send them all)
+  void forget() { _known = _heard = _row = _told = 0, _both = _doubt = _turning = false, _ch = crsf::at_rest(); } // the link is lost. (The next one can be at a rate that does not send them all)
 
 private:
+  bool take(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, crsf::Channels &out);
   crsf::Channels _ch = crsf::at_rest();
+  std::array<uint8_t, studio::elrs::kBytes> _held{}; // packet()'s, if _turning
+  uint8_t _held_nonce = 0;
+  bool _turning = false;
   unsigned _known = 0, _heard = 0, _row = 0;            // _heard, _row: full()'s packets; those of the first set in a row
   unsigned _told = 0;                                   // sync packets in a row that say another number of channels
   bool _sixteen = false, _both = false, _doubt = false; // _both: the second set has come since the last sync packet
