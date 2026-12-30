@@ -111,7 +111,9 @@ struct Packet {
   uint8_t bytes[kBytes] = {0};
   uint8_t full[kFullBytes] = {0}; // as it was sent, at an 8-channel rate (its telemetry has more than bytes can say)
   int type = 0; // what it is (kSticks ..), in ExpressLRS 4 too, where byte 0 alone does not say it
+  double cfo_hz = 0; // its carrier against its channel's (Demod::Info)
   int ota = 0;  // its link's OTA version, 3 or 4; 0: not known yet (no sync packet so far; one of version 3)
+  int nonce = -1; // its link's packet counter, 0 .. 255, with it; -1: not known (the Scanner does not say it, fpvNOW's ElrsSlots does)
 };
 
 // A whole span's samples to the packets of the ExpressLRS links in it. A short-time spectrum gives the power in
@@ -139,7 +141,8 @@ public:
   // fs: 2.5, 5, 10, 20, 40 or 80 MS/s (anything else finds nothing); centre_hz: the samples' centre frequency.
   void reset(double fs, double centre_hz);
   // A link expected by its phrase (the seed of its sync packets): it counts from its first packet, not its third. Kept over a reset.
-  void expect(uint16_t seed);
+  // other: a second such seed (a phrase has one in ExpressLRS 3 and one in 4)
+  void expect(uint16_t seed, int other = -1);
   // Contiguous samples, in order; t_end, utc_end: the times (s) just after the last one, on two clocks.
   // (at 80 MS/s not more than 65536 samples at a time, or weak 50 Hz packets are out of the ring when they are looked for)
   // z: the same from a second antenna, or none (all the time, or never, between two resets). A strong packet is read from the one
