@@ -91,9 +91,9 @@ bool Unpacker::full(const uint8_t *b, bool sixteen, Channels &out) {
       return false;
     forget(), _sixteen = sixteen;
   }
-  // Does it say something else of AUX1? In version 4 that has 10 bits, and nobody knows from where on the flight controller arms: a quarter of the way is far
+  // Does it say something else of AUX1? In version 4 that has 10 bits, and nobody knows from where on the flight controller arms: an eighth of the way is far (from the middle that ends some 0.1 ms above it)
   const auto aux1 = [](const uint8_t *p) { int t[4]; return sticks_of(p + 5, t), t[0] << 1; };
-  const auto differs = [&](const uint8_t *p, bool armed, int at) { return (p[0] >> 7) != armed || (_ota == 4 && std::abs(aux1(p) - at) > (kHigh - kLow) / 4); };
+  const auto differs = [&](const uint8_t *p, bool armed, int at) { return (p[0] >> 7) != armed || (_ota == 4 && std::abs(aux1(p) - at) > (kHigh - kLow) / 8); };
   if (differs(b, _ch[_ota == 4 ? 13 : 4] == kHigh, _ch[4])) {
     if (!_turning || differs(b, _held[0] >> 7, aux1(_held.data()))) {
       std::copy_n(b, kFullBytes, _held.begin()), _turning = true;

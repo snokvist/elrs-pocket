@@ -16,8 +16,8 @@
 #include "elrs_follow.h"
 
 // A stick packet's channels. Four sticks and AUX1 are in every packet, AUX2 to AUX8 come in turns.
-// Version 4 says "armed" by itself, and the radio may take it from another switch than AUX1: it is channel 14 then, but not on a link with 16 channels, which has
-// no room for it. At the rates with 13 bytes AUX1 is a channel as any other there
+// Version 4 says "armed" by itself, and the radio may take it from another switch than AUX1: it is channel 14 then.
+// At the rates with 13 bytes AUX1 is a channel as any other there
 class Unpacker {
 public:
   explicit Unpacker(int ota = 3) : _ota(ota) {}

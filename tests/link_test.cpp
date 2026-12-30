@@ -425,8 +425,8 @@ static void test_arming_full() { // the same at 100 and 333 Hz: 8, 12 and 16 cha
       crsf::Channels out;
       int turn = 0;
       // One packet: the sticks, and in version 4 the rest too, all of one value; AUX1 by itself
-      const auto give = [&](bool armed, int stick = 512, int aux1 = -1) {
-        const bool second = n > 8 && turn++ & 1;
+      const auto give = [&](bool armed, int stick = 512, int aux1 = -1, bool other = false) { // other: of the set whose turn it is not (8 channels: that there is none of)
+        const bool second = (n > 8 && turn++ & 1) != other;
         const auto four = [](uint8_t *at, uint64_t first, uint64_t v) {
           for (uint64_t j = 0, w = first | v << 10 | v << 20 | v << 30; j < 5; j++)
             at[j] = static_cast<uint8_t>(w >> (8 * j));
@@ -446,7 +446,7 @@ static void test_arming_full() { // the same at 100 and 333 Hz: 8, 12 and 16 cha
       const auto begin = [&](bool armed = false) {
         un.forget(), un.sync(n == 16), turn = 0;
         int late = 0;
-        while (!give(armed))
+        while (!give(armed) && late < 50)
           late++;
         for (int i = 0; i < 16; i++)
           give(armed);
@@ -466,10 +466,22 @@ static void test_arming_full() { // the same at 100 and 333 Hz: 8, 12 and 16 cha
           const crsf::Channels was = out;
           for (int i = 0; i < bad; i++)
             give(armed);
-          CHECK(!give(!armed, armed ? 0 : 1000));
-          for (int i = 0; i < 6; i++)
-            CHECK(give(armed) && out == was);
+          for (const bool other : {false, true}) {
+            CHECK(!give(!armed, armed ? 0 : 1000, -1, other));
+            for (int i = 0; i < 30; i++)
+              CHECK(give(armed) && out == was);
+          }
         }
+      begin(); // what is confirmed counts, all of it: of 12 and 16 channels the two packets have a half each
+      CHECK(!give(true, 700) && give(true, 700));
+      for (size_t i = n > 8 ? 5 : 0; i < 12 && n > 8; i++)
+        CHECK(out[i] == 1400);
+      if (n == 8 && ota == 3) { // and what is dropped does not count as the other half: the first true one still shows that there are more than 8 now
+        begin(), give(true, 512, -1, true);
+        for (int i = 0; i < 30; i++)
+          give(false);
+        CHECK(!give(false, 512, -1, true));
+      }
       begin();
       CHECK(!give(true));
       un.forget(), un.sync(n == 16); // held, and forgotten with its link
@@ -487,6 +499,13 @@ static void test_arming_full() { // the same at 100 and 333 Hz: 8, 12 and 16 cha
       CHECK(!give(true, 512, 95) && give(true, 512, 95) && out[4] == 190 && out[13] == crsf::kHigh);
       begin();
       CHECK(!give(false, 512, 900) && !give(true, 512, 95) && !give(false, 512, 500) && give(false) && out == calm); // damaged ones that do not agree
+      begin(), give(true, 512, 95), give(true, 512, 95);
+      CHECK(!give(false, 512, 95) && give(true, 512, 95) && out[4] == 190 && out[13] == crsf::kHigh); // (armed by another switch: AUX1 is low, and it stays armed)
+      for (const int step : {100, 101, -100, -101}) { // from the middle: an eighth of the way is the most that one packet can do
+        begin(), give(false, 512, 496), give(false, 512, 496);
+        CHECK(give(false, 512, 496 + step) == (std::abs(step) == 100));
+        CHECK(give(false, 512, 496) && out[4] == 992);
+      }
       begin(); // a knob on AUX1 goes on in small steps
       for (int a = 95; a < 900; a += 100)
         CHECK(give(false, 512, a) && out[4] == 2 * a);
