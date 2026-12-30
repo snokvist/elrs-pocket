@@ -11,18 +11,17 @@
 </p>
 <p align="center"><sub>Screenshots with sample data</sub></p>
 
-ExpressLRS normally needs a LoRa radio chip. The Cardputer Zero has none, but its Wi-Fi chip can be turned into a software-defined radio, and
-elrs-pocket makes and reads the LoRa signal in software.
+ExpressLRS normally needs a radio chip of its own. The Cardputer Zero has none, so elrs-pocket makes and reads the radio signal in software, with the Wi-Fi chip.
 
-- **RECEIVE** follows your radio by its binding phrase, shows sticks and link, and gives the channels out as CRSF, like a receiver. It can also answer, so that the radio shows a connection and telemetry.
-- **TRANSMIT** sends sticks to a real ExpressLRS receiver, from the keys or from CRSF on a serial port, and shows the telemetry that comes back.
+- **RECEIVE** follows your radio by its binding phrase, shows the sticks and the link, and passes the channels on over a serial port (CRSF), like a receiver. It can also answer, so that the radio shows a connection and telemetry.
+- **TRANSMIT** sends sticks to a real ExpressLRS receiver, from the keys or from a serial port (CRSF), and shows the telemetry that comes back.
 
 > [!WARNING]
 > **TRANSMIT controls every powered receiver that has your binding phrase.** Unplug your other craft first, and take the propellers off the one you test.
 
 ## What works
 
-2.4 GHz, at 50, 100, 150, 250, 333 and 500 Hz. Not F500, F1000 or 900 MHz.
+2.4 GHz, at 50, 100, 150, 250, 333 and 500 Hz. Not the F and D rates (F500, D500 ..), and not 900 MHz.
 
 | | ExpressLRS 3.x | ExpressLRS 4.x |
 |---|---|---|
@@ -30,16 +29,16 @@ elrs-pocket makes and reads the LoRa signal in software.
 | **RECEIVE** from a real radio | yes, all six rates | yes, all six rates. 8 channels only at 100 and 333 Hz |
 | **Answering** the radio | yes, all six rates | yes, all six rates |
 
-- **Reception:** 223,872 of 223,995 packets at 500 Hz, over ten minutes in the same room, while answering.
-- **Delay**, from sticks at the serial port to a real receiver's output: 22 to 28 ms at 50 Hz, 5 ms at 500 Hz.
-- **Power:** about -6 dBm at most (estimated), enough for the bench, not for flying. The range has not been measured.
-- **4.x reception** was tested with an ExpressLRS 4.1.0 transmitter module driven by a computer, not yet with a complete radio.
+- **Reception:** 99.9 % of the packets at 500 Hz, over ten minutes in the same room.
+- **Delay** when it sends, from the serial port to a real receiver's output: about 5 ms at 500 Hz, 25 ms at 50 Hz.
+- **Power:** well under 1 mW (estimated), enough for the bench, not for flying. The range has not been measured.
+- **4.x reception** was tested with a transmitter module and a computer, not yet with a complete radio.
 
 [Every test, and what has not been tried](docs/measurements.md)
 
 ## Install
 
-You need a **Cardputer Zero** with M5Stack's own system image. Tested with kernel `6.18.39+rpt-rpi-v8`, which the images from September to December 2026 have. The Zero-Lite is untested.
+You need a **Cardputer Zero** with M5Stack's own system image. The Zero-Lite is untested.
 
 ```sh
 curl -LO https://github.com/snokvist/elrs-pocket/releases/latest/download/elrs-pocket_arm64.deb
@@ -51,9 +50,9 @@ sudo apt install ./elrs-pocket_arm64.deb
 **What it does to your board**
 
 - **Wi-Fi is off while the app runs**, and SSH over Wi-Fi with it. It comes back some 3 s after you leave.
-- The app loads a changed copy of the Wi-Fi firmware into the chip's memory. No installed file is changed, and no driver is added.
-- Only the radio part runs as root. systemd starts it when the app asks, for users in the group `plugdev`; the board's own user is in it.
-- It needs Wi-Fi firmware 7.95.75, which the system image has. If an update replaces it, the app says so, and you need a newer release.
+- It changes no installed files and adds no driver. The Wi-Fi chip gets changed firmware in its memory only while the app runs.
+- The part that runs the radio has root rights; the app itself does not.
+- A system update can replace the Wi-Fi firmware that it needs. The app then says so, and you need a newer release.
 
 ## Quick start
 
@@ -87,7 +86,7 @@ The channels go out as CRSF on both ports at once. TRANSMIT takes sticks from ei
 | **USB** | the right USB-C port, with the switch on the left side at **slave** | a serial port on the computer, any baud rate |
 | **UART** | Grove: yellow = TX, white = RX, black = GND | 3.3 V, 420000 baud, not inverted |
 
-Without a link no channels come out, so a flight controller goes into failsafe. A real one has not been tried yet.
+Without a link no channels come out, so a flight controller should go into failsafe. A real one has not been tried yet.
 
 The top connector, baud rates and timing: [The serial ports](docs/serial-ports.md)
 
