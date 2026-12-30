@@ -54,6 +54,7 @@ public:
   void draw(Canvas &c);
   ~App();
   bool ended() const { return _ended; }
+  const std::string &trouble() const { return _radio.error; } // what the page says is wrong, or ""
 
 private:
   enum class Page { Rx, Tx } _page = Page::Rx;

@@ -912,7 +912,7 @@ int main(int argc, char **argv) {
   // From here on it ends by _exit(): exit() would wait for the lock on the input that the first thread holds while it reads
   std::thread([&ports] {
     before_others(kSerial); // (the keys come in here)
-    for (std::string l; std::getline(std::cin, l);)
+    for (static char l[4096]; std::cin.getline(l, sizeof l);) // (a longer one is none of the app's: that is the end)
       order(l, ports);
     g_stop = true; // the app is gone, or done with it
     sleep_ms(3000); // (a start that does not succeed goes on for half a minute: not waited for)

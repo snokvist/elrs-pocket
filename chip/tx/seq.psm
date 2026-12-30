@@ -1,3 +1,4 @@
+; SPDX-License-Identifier: GPL-2.0-only
 ; One LoRa packet out of a library of tones in the sample memory: a piece of 1 us (40 samples) after another.
 ; Paced by the MAC's microsecond clock. shared memory: [1] symbols, [2] go: 1 + delay from a tick to the start,
 ; from 0x10 on two words a symbol: value << (16 - SF); the frequency's jump before it << 2 | flags: 1 = down, 2 = the quarter.

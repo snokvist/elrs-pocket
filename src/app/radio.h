@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The radio program (src/radio/main.cpp) as the app sees it: started once with sudo, told what to do, and what it says.
+// The radio program (src/radio/main.cpp) as the app sees it: started once, told what to do, and what it says.
 #pragma once
 
 #include <string>
@@ -10,7 +10,7 @@ namespace app {
 class RadioClient {
 public:
   ~RadioClient() { stop(); }
-  void start(const std::string &command); // run with sudo -n
+  void start(const std::string &radio);   // the socket of its service; or a program to run (the tests)
   void stop();                            // the end of its input is its end; the Wi-Fi comes back some 5 s later, by itself
   bool running() const { return _out >= 0; }
   void tell(const std::string &line);     // never waits
@@ -60,9 +60,11 @@ public:
 private:
   pid_t _pid = -1;
   int _in = -1, _out = -1;
-  std::string _line;
+  std::string _line, _unsaid; // what has come of the next line; and what is still to be told
   double _came = 0; // when ch did
   void take(const std::string &l);
+  void connect(const std::string &path);
+  void say();
 };
 
 } // namespace app

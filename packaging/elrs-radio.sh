@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# The radio, as root (packaging/elrs-pocket.sudoers lets the app run this one file, without arguments): the board's Wi-Fi chip in SDR
+# The radio, as root (systemd starts it for the app: elrs-pocket.socket, elrs-pocket@.service): the board's Wi-Fi chip in SDR
 # mode, the USB-C port as a serial port, the radio program; and everything back as it was when that has ended, however it ended.
 # In and out: the lines of src/radio/main.cpp; the last one "wifi TEXT" if the Wi-Fi did not come back.
 cd "$(dirname "$(readlink -f "$0")")" || exit 1

@@ -1,0 +1,7 @@
+#!/bin/sh
+# First the radio is stopped, and gives the Wi-Fi back with the scripts that are still here: some 5 s
+set -e
+if [ -d /run/systemd/system ]; then
+	systemctl stop elrs-pocket.socket || true
+	systemctl stop 'elrs-pocket@*.service' || true
+fi

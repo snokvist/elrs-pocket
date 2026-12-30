@@ -15,7 +15,9 @@
 
 #include <fcntl.h>
 #include <pty.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "../src/app/app.h"
@@ -938,24 +940,69 @@ static void test_top() { // the top connector's 5 V: only when it is wanted and 
   const std::string say = f + ".sh";
   for (const auto &[line, wanted, not_wanted] : std::vector<std::tuple<std::string, std::string, std::string>>{
            {"", " TOP", ""}, {"ports idle 1 ready 0 on", " TOP", " TOP"}, {"ports idle 1 ready 0 off", " TOP", ""}, {"ports idle 1 ready 0 failed", " no TOP", " TOP"}, {"ports idle 1 ready 0 none", " no TOP", ""}, {"ports idle 1 ready 0", " no TOP", ""}}) {
-    std::ofstream(say) << "#!/bin/sh\nshift\necho '" << line << "'\nread -r l\n";
+    std::ofstream(say) << "#!/bin/sh\necho '" << line << "'\nread -r l\n";
     ::chmod(say.c_str(), 0755);
-    const std::string dir = f + ".d", path = std::getenv("PATH");
-    std::filesystem::create_directories(dir);
-    std::filesystem::copy_file(say, dir + "/sudo", std::filesystem::copy_options::overwrite_existing);
-    ::setenv("PATH", (dir + ":" + path).c_str(), 1);
     app::RadioClient r;
     r.start(say);
     for (int i = 0; i < 40 && r.usb != "idle"; i++, ::usleep(5000))
       r.update();
-    ::setenv("PATH", path.c_str(), 1);
     CHECK((r.usb == "idle") == !line.empty() && r.usb_in == !line.empty());
     CHECK(r.top_words(true) == wanted && r.top_words(false) == not_wanted);
     r.stop();
     CHECK(r.top.empty() && r.top_words(false) == std::string() && r.top_words(true) == std::string(" no TOP"));
-    std::filesystem::remove_all(dir);
   }
   ::unlink(say.c_str());
+}
+
+// The radio's service: a socket. Nobody reads while the chip is being switched: no order gets lost then, and old sticks do not pile up
+static void test_service() {
+  const std::string f = "/tmp/elrs-pocket-test-service-" + std::to_string(::getpid());
+  app::RadioClient r;
+  r.start(f);
+  CHECK(!r.running() && r.state == "off" && r.error.find("does not run") != std::string::npos);
+  sockaddr_un a{};
+  a.sun_family = AF_UNIX;
+  std::strcpy(a.sun_path, f.c_str());
+  const int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  CHECK(::bind(s, reinterpret_cast<const sockaddr *>(&a), sizeof a) == 0 && ::listen(s, 4) == 0);
+  if (::getuid() != 0) {
+    ::chmod(f.c_str(), 0);
+    r.start(f);
+    CHECK(!r.running() && r.error.find("plugdev") != std::string::npos);
+    ::chmod(f.c_str(), 0600);
+  }
+  r.start(f);
+  CHECK(r.running() && r.error.empty() && r.state == "starting");
+  const int c = ::accept4(s, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+  r.tell("phrase one");
+  for (int i = 0; i < 20000; i++) // (more than any socket holds)
+    r.tell("keys " + std::to_string(i) + " 512 0 512 0"), r.update();
+  r.tell("mode tx"), r.tell("rate 50");
+  std::string got;
+  const auto take = [&] {
+    for (int i = 0; i < 50; i++) {
+      char b[4096];
+      for (ssize_t n; (n = ::read(c, b, sizeof b)) > 0;)
+        got.append(b, static_cast<size_t>(n));
+      r.update();
+    }
+  };
+  const auto ends = [&](const std::string &e) { return got.size() > e.size() && got.compare(got.size() - e.size(), e.size(), e) == 0; };
+  take();
+  CHECK(got.rfind("phrase one\nkeys 0 ", 0) == 0 && got.find("keys 19999 ") == std::string::npos && ends(" 512 0 512 0\nmode tx\nrate 50\n"));
+  r.tell("keys 7 512 0 512 0"), take();
+  CHECK(ends("\nrate 50\nkeys 7 512 0 512 0\n"));
+  const std::string big = "phrase " + std::string(700000, 'x'); // (goes in pieces)
+  got.clear(), r.tell(big), r.tell("mode off");
+  for (int i = 0; i < 100 && !ends("\nmode off\n"); i++)
+    take();
+  CHECK(got == big + "\nmode off\n");
+  CHECK(::write(c, "state searching\n", 16) == 16);
+  r.update();
+  CHECK(r.state == "searching" && r.error.empty());
+  ::close(c), r.update();
+  CHECK(!r.running() && r.state == "off" && r.error == "the radio program ended");
+  ::close(s), ::unlink(f.c_str());
 }
 
 static void test_keys() {
@@ -1086,7 +1133,6 @@ static void test_app() {
   const auto script = [](const std::string &f, const std::string &what) { std::ofstream(f) << "#!/bin/sh\n" + what, ::chmod(f.c_str(), 0755); };
   const auto text = [](const std::string &f) { std::ostringstream o; return o << std::ifstream(f).rdbuf(), o.str(); };
   std::filesystem::create_directories(d + "/.config/elrs-pocket");
-  script(d + "/sudo", "shift; exec \"$@\"\n");
   script(d + "/pw-play", "case $1 in --raw) wc -c ;; *) echo \"$1\" ;; esac >> " + d + "/heard\n");
   script(d + "/radio", "while read -r l; do echo \"$l\" >> " + told + "; case \"$l\" in 'mode tx') echo 'state sending' ;; mode*) echo 'state off' ;; esac; done\n");
   ::setenv("HOME", d.c_str(), 1), ::setenv("PATH", (d + ":" + std::getenv("PATH")).c_str(), 1);
@@ -1100,6 +1146,19 @@ static void test_app() {
   };
   app::Canvas c(app::kScreenW, app::kScreenH);
   const auto key = [&](app::App &a, int code) { a.key({code, 0, false}, c); };
+  { // The radio's service is not there: that is said, on both pages, and Enter tries again
+    std::ofstream(set) << "phrase one\nsource usb\nuart 0\nsound 0\n";
+    app::App a(d + "/no-socket", d, "");
+    app::Input in;
+    a.begin(), a.step(in, 0.005);
+    CHECK(a.trouble().find("does not run") != std::string::npos);
+    key(a, KEY_TAB), a.step(in, 0.005);
+    CHECK(a.trouble().find("does not run") != std::string::npos);
+    script(d + "/no-socket", "echo 'state off'; while read -r l; do :; done\n");
+    key(a, KEY_ENTER), a.step(in, 0.005);
+    CHECK(a.trouble().empty());
+    ::unlink((d + "/no-socket").c_str());
+  }
   // Settings from before there were rates, and one that is none
   for (const char *more : {"", "rate 200\ntop 1\n"}) {
     std::ofstream(set) << "phrase one\nsource usb\nuart 0\nbaud 115200\nstages 4\n" << more;
@@ -1292,7 +1351,6 @@ static void test_heard() {
   const std::string d = "/tmp/elrs-pocket-test-heard-" + std::to_string(::getpid()), set = d + "/.config/elrs-pocket/settings", say = d + "/say", path = std::getenv("PATH");
   const auto script = [](const std::string &f, const std::string &what) { std::ofstream(f) << "#!/bin/sh\n" + what, ::chmod(f.c_str(), 0755); };
   std::filesystem::create_directories(d + "/.config/elrs-pocket");
-  script(d + "/sudo", "shift; exec \"$@\"\n");
   script(d + "/pw-play", "echo \"${1##*/}\" >> " + d + "/heard\n");
   script(d + "/radio", "cat " + say + " &\nwhile read -r l; do echo \"$l\" >> " + d + "/told; done\nkill $!\ngrep sound " + set + " > " + d + "/then\n");
   CHECK(::mkfifo(say.c_str(), 0600) == 0);
@@ -1458,7 +1516,7 @@ static void test_heard() {
 
 int main() {
   std::signal(SIGPIPE, SIG_IGN); // (as the app has it)
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_arming(), test_arming_ratio(), test_arming_full(), test_version4(), test_anew(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_arming(), test_arming_ratio(), test_arming_full(), test_version4(), test_anew(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_service(), test_keys(), test_ear(), test_app(), test_heard();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

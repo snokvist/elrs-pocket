@@ -10,15 +10,41 @@
 #include <cstring>
 
 #include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 namespace app {
 static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-void RadioClient::start(const std::string &command) {
+// The installed one: systemd starts the script as root for whoever connects (packaging/elrs-pocket.socket)
+void RadioClient::connect(const std::string &path) {
+  sockaddr_un a{};
+  a.sun_family = AF_UNIX;
+  if (path.size() >= sizeof a.sun_path)
+    return void(error = "the radio's socket has too long a name");
+  std::memcpy(a.sun_path, path.c_str(), path.size() + 1);
+  const int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  if (s >= 0 && ::connect(s, reinterpret_cast<const sockaddr *>(&a), sizeof a) == 0)
+    return void(_in = _out = s);
+  const int e = errno;
+  error = e == EACCES ? "This user may not use the radio: it has to be in the group plugdev" : e == ENOENT || e == ECONNREFUSED ? "The radio's service does not run: restart the board, or install elrs-pocket again" : std::string("the radio's service: ") + std::strerror(e);
+  if (s >= 0)
+    ::close(s);
+}
+
+void RadioClient::start(const std::string &radio) {
   stop();
   state = "starting", error.clear(), _line.clear(), sticks = false;
+  struct stat is {};
+  if (::stat(radio.c_str(), &is) != 0 || S_ISSOCK(is.st_mode)) {
+    connect(radio);
+    if (_out < 0)
+      state = "off";
+    return;
+  }
   int in[2], out[2];
   if (::pipe2(in, O_CLOEXEC) != 0)
     return void(error = std::strerror(errno));
@@ -28,10 +54,7 @@ void RadioClient::start(const std::string &command) {
   if (_pid == 0) {
     ::dup2(in[0], 0), ::dup2(out[1], 1), ::dup2(out[1], 2);
     std::signal(SIGPIPE, SIG_DFL);
-    if (::getuid() == 0)
-      ::execl(command.c_str(), command.c_str(), static_cast<char *>(nullptr));
-    else
-      ::execlp("sudo", "sudo", "-n", command.c_str(), static_cast<char *>(nullptr));
+    ::execl(radio.c_str(), radio.c_str(), static_cast<char *>(nullptr));
     ::_exit(127);
   }
   ::close(in[0]), ::close(out[1]);
@@ -42,17 +65,31 @@ void RadioClient::start(const std::string &command) {
 void RadioClient::stop() {
   if (_in >= 0)
     ::close(_in);
-  if (_out >= 0)
+  if (_out >= 0 && _out != _in)
     ::close(_out);
   if (_pid > 0)
     ::waitpid(_pid, nullptr, WNOHANG); // (what is left of it is init's when the app ends)
-  _in = _out = -1, _pid = -1, state = "off", usb = "none", uart = "off", top.clear(), usb_in = uart_in = false;
+  _unsaid.clear(), _in = _out = -1, _pid = -1, state = "off", usb = "none", uart = "off", top.clear(), usb_in = uart_in = false;
 }
 
 void RadioClient::tell(const std::string &line) {
-  const std::string l = line + "\n";
-  if (_in >= 0 && ::write(_in, l.data(), l.size()) < 0 && errno != EAGAIN)
-    error = std::strerror(errno);
+  if (_in < 0 || (!_unsaid.empty() && line.rfind("keys ", 0) == 0)) // (sticks that have to wait are old ones: they are said again soon)
+    return;
+  _unsaid += line + "\n";
+  say();
+}
+
+// While the chip is being switched, some seconds, nobody reads: a socket is full after some hundred lines. What has no room waits here
+void RadioClient::say() {
+  while (_in >= 0 && !_unsaid.empty()) {
+    const ssize_t n = ::write(_in, _unsaid.data(), _unsaid.size());
+    if (n < 0) {
+      if (errno != EAGAIN)
+        error = std::strerror(errno), _unsaid.clear();
+      return;
+    }
+    _unsaid.erase(0, static_cast<size_t>(n));
+  }
 }
 
 void RadioClient::take(const std::string &l) {
@@ -105,7 +142,7 @@ void RadioClient::take(const std::string &l) {
     if (std::sscanf(s, "ports %15s %d %15s %d %15s", a, &x, b, &y, t) >= 4)
       usb = a, uart = b, top = t, usb_in = x, uart_in = y;
   } else if (l.rfind("done ", 0) != 0 && !l.empty() && state == "starting") {
-    error = l; // (sudo's own words, or the script's)
+    error = l; // (the script's own words)
   }
 }
 
@@ -124,6 +161,7 @@ void RadioClient::update() {
   now = now_s();
   if (_out < 0)
     return;
+  say();
   char b[2048];
   ssize_t n;
   while ((n = ::read(_out, b, sizeof b)) > 0)

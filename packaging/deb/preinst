@@ -1,0 +1,9 @@
+#!/bin/sh
+# Not while the app has the Wi-Fi chip: it needs its scripts to give the Wi-Fi back. (prerm has stopped the one of an earlier package.
+# This is for the one from before there was a package, which was started with sudo)
+set -e
+case "$1" in install | upgrade)
+	exec 9> /run/elrs-pocket.lock
+	flock -w 20 9 || { echo "elrs-pocket is running: leave it first" >&2; exit 1; }
+	;;
+esac
