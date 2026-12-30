@@ -39,8 +39,8 @@ One board was used for all of it, with receivers in the same building. [Every te
 
 ## Install
 
-You need a **Cardputer Zero**, on M5Stack's own system image with kernel `6.18.39+rpt-rpi-v8`, as all of them from September to December 2026 have. `uname -r`
-shows yours. The Zero-Lite has the same Wi-Fi, but has not been tried.
+You need a **Cardputer Zero**, on M5Stack's own system image. It was tried with kernel `6.18.39+rpt-rpi-v8`, which all of them from September to December 2026 have. The Zero-Lite has the same Wi-Fi,
+but has not been tried.
 
 ```sh
 curl -LO https://github.com/snokvist/elrs-pocket/releases/latest/download/elrs-pocket_arm64.deb
@@ -51,10 +51,10 @@ sudo apt install ./elrs-pocket_arm64.deb
 
 **What it does to your board**
 
-- **Wi-Fi is off while the app runs**, and SSH over Wi-Fi with it. It comes back some 5 s after you leave; if not, a restart brings it back.
-- While it runs, the Wi-Fi chip has a changed driver, and a changed copy of its firmware in memory. The installed ones are not touched.
+- **Wi-Fi is off while the app runs**, and SSH over Wi-Fi with it. It comes back some 3 s after you leave; if not, a restart brings it back.
+- While it runs, the app's radio part has the Wi-Fi chip in place of the kernel, with a changed copy of its firmware in memory. Nothing installed is touched, and no driver is added.
 - The radio part runs as root, started by systemd when the app asks for it. The app itself does not. Whoever is in the group `plugdev`, as the board's own user is, can start it.
-- **It fits that one kernel only.** M5Stack's image holds it back, so `apt upgrade` does not change it. With another one the app says that its driver does not fit, and leaves the Wi-Fi alone. It then needs a new release, or [a build of your own](docs/build.md).
+- **It needs the Wi-Fi firmware 7.95.75**, which the system has. Should an update bring another one, the app says so, and the Wi-Fi comes back. It then needs a new release. A new kernel should not matter, but no other one has been tried.
 
 ## Quick start
 

@@ -39,7 +39,7 @@ Cyw43Rx::~Cyw43Rx() {
 
 void Cyw43Rx::shut() {
   if (_ring >= 0)
-    ::close(_ring);
+    close_ring(_ring);
   _ring = -1;
 }
 
@@ -57,15 +57,12 @@ void Cyw43Rx::start(const Cyw43Config &c, const Cyw43Answers *a) {
   for (int n = 0;; n++) {
     try {
       open();
-      _ring = ::open((_dir + "/wsdr_ring").c_str(), O_RDWR | O_CLOEXEC);
-      if (_ring < 0)
-        throw std::runtime_error(_dir + ": " + std::strerror(errno));
       begin(c, a);
       return;
     } catch (const std::exception &) {
       if (n == 3)
         throw;
-      shut(), reset();
+      shut(), lost();
     }
   }
 }
@@ -120,7 +117,7 @@ void Cyw43Rx::begin(const Cyw43Config &c, const Cyw43Answers *a) {
   put(kQ, empty, sizeof empty);
 
   ops({{kWrite32, kMbox + 4, kCode | 1}, {kWrite32, kIoctlAt, kHook | 1}, {kWrite32, kMbox, kMagic}});
-  // Any request to the firmware runs it. The request itself is never answered: the driver gives up on it after 2.5 s
+  // Any request to the firmware runs it, and is never answered
   for (double t = now_s(), asked = 0; !get(kWritten);) {
     if (now_s() - t > 1.5)
       throw std::runtime_error("the program on the chip did not start");
@@ -129,17 +126,15 @@ void Cyw43Rx::begin(const Cyw43Config &c, const Cyw43Answers *a) {
     if (now_s() - asked > 0.5)
       poke(), asked = now_s();
   }
-  const uint32_t ring[3] = {a ? kRing2 : kRing, a ? kRing2Bytes : kRingBytes, kWritten};
-  if (::write(_ring, ring, sizeof ring) != sizeof ring)
-    throw std::runtime_error(std::string("wsdr_ring: ") + std::strerror(errno));
+  _ring = a ? open_ring(kRing2, kRing2Bytes, kWritten) : open_ring(kRing, kRingBytes, kWritten);
   _put = _seq = _asked = 0, _answers = a != nullptr, _entries = c.centres_mhz.size(), _running = true;
   _last = now_s();
 }
 
 size_t Cyw43Rx::read(int8_t *iq, size_t n) {
-  const ssize_t r = ::read(_ring, iq, n);
+  const ssize_t r = read_ring(_ring, iq, n);
   if (r < 0)
-    throw std::runtime_error(errno == EPIPE ? _answers ? "samples were lost: not read within 13 ms" : "samples were lost: not read within 26 ms" : std::string("wsdr_ring: ") + std::strerror(errno));
+    throw std::runtime_error(errno == EPIPE ? _answers ? "samples were lost: not read within 13 ms" : "samples were lost: not read within 26 ms" : std::string("samples: ") + std::strerror(errno));
   if (r > 0) {
     _last = now_s();
   } else {
@@ -174,7 +169,7 @@ void Cyw43Rx::hop_now(int entry) {
   if (entry < 0 || static_cast<size_t>(entry) >= _entries)
     throw std::runtime_error("hop_now: no such centre");
   ops({{kWrite32, kHopFreq, static_cast<uint32_t>(entry)}, {kWrite32, kSeq, ++_seq}});
-  for (const double t = now_s(); get(kDone) != _seq;)
+  for (const double t = now_s(); get(kDone) != _seq; std::this_thread::sleep_for(std::chrono::microseconds(50))) // (others want the chip too)
     if (now_s() - t > 0.5)
       throw std::runtime_error("the chip does not hop");
 }

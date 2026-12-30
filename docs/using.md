@@ -4,7 +4,7 @@ The keys, and what the app shows, says and sends. [Back to the README](../README
 
 ## Keys
 
-The board has no Wi-Fi while the app runs; it comes back some 5 s after. The first time, the app asks for the binding phrase.
+The board has no Wi-Fi while the app runs; it comes back some 3 s after. The first time, the app asks for the binding phrase.
 
 | Key | |
 |---|---|
@@ -114,7 +114,7 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 
 | The page says | |
 |---|---|
-| "The Wi-Fi driver made for this fits the kernel .. only" | the board has another kernel. The Wi-Fi is left alone. It needs another release, or [a build of your own](build.md) |
+| "another firmware is installed than the one this was made for (7.95.75)" | an update has changed the Wi-Fi's firmware. It needs another release. The Wi-Fi comes back |
 | "The radio's service does not run" | restart the board. If that does not help, install the package again |
 | "This user may not use the radio" | put the user in the group: `sudo adduser NAME plugdev`, then restart |
 | "the Wi-Fi chip is in use by wsdr-pocket" | leave that app first |

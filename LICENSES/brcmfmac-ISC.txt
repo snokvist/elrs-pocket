@@ -1,17 +1,11 @@
-brcmfmac.ko and brcmfmac-cyw.ko: drivers/net/wireless/broadcom/brcm80211 of https://github.com/raspberrypi/linux, commit
-ba32401d1a428be5a16e4900d03ec8334f8e5a42, with chip/driver/brcmfmac-sdr.patch of elrs-pocket.
+chip/cyw43_host.cpp follows drivers/net/wireless/broadcom/brcm80211/brcmfmac of Linux (sdio.c, chip.c, bcdc.c, firmware.c, common.c, bcmsdh.c) in
+how the chip's cores are reset, its firmware is started and its messages are packed. That is under this licence:
 
 ISC License
 
 Copyright (c) 2010 Broadcom Corporation
-Copyright (c) 2011 Broadcom Corporation
-Copyright (c) 2012 Broadcom Corporation
 Copyright (c) 2013 Broadcom Corporation
 Copyright (c) 2014 Broadcom Corporation
-Copyright (c) 2022 Broadcom Corporation
-Copyright (c) 2016 Broadcom
-Copyright (c) 2019 Broadcom
-Copyright (c) 2026 snokvist (the patch)
 
 Permission to use, copy, modify, and/or distribute this software for any
 purpose with or without fee is hereby granted, provided that the above

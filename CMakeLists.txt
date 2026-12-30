@@ -20,7 +20,7 @@ target_link_libraries(elrs PUBLIC PkgConfig::FFTW3F)
 # (-fno-math-errno: sqrtf as an instruction, not libm's, which is newer than the device's when this is cross-built)
 target_compile_options(elrs PRIVATE -O3 -fcx-limited-range -fno-math-errno)
 
-add_library(chip STATIC chip/cyw43_chip.cpp chip/cyw43.cpp chip/cyw43_tx.cpp)
+add_library(chip STATIC chip/cyw43_host.cpp chip/cyw43_chip.cpp chip/cyw43.cpp chip/cyw43_tx.cpp)
 target_include_directories(chip PUBLIC chip)
 add_library(link STATIC src/radio/crsf.cpp src/radio/packet.cpp src/radio/ports.cpp)
 target_include_directories(link PUBLIC src/radio)

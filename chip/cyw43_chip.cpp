@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "cyw43_chip.h"
 
+#include "cyw43_host.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -8,50 +10,15 @@
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
-#include <thread>
-
-#include <dirent.h>
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-extern char **environ;
 
 namespace wsdr {
 namespace {
 double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
-
-// A program without a shell; wait: for its end
-int run(std::vector<std::string> a, bool wait) {
-  std::vector<char *> v;
-  for (auto &s : a)
-    v.push_back(s.data());
-  v.push_back(nullptr);
-  posix_spawn_file_actions_t fa;
-  posix_spawn_file_actions_init(&fa);
-  posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
-  posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
-  pid_t pid = -1;
-  const int e = posix_spawnp(&pid, v[0], &fa, nullptr, v.data(), environ);
-  posix_spawn_file_actions_destroy(&fa);
-  if (e)
-    throw std::runtime_error(a[0] + ": " + std::strerror(e));
-  int st = 0;
-  if (wait)
-    ::waitpid(pid, &st, 0);
-  else
-    std::thread([pid] { int s; ::waitpid(pid, &s, 0); }).detach();
-  return st;
-}
 
 // What the firmware writes into the radio for each channel: 14 rows of 33, the first two the channel and its MHz
 using Table = Cyw43Chip::Table;
 Table channel_table() {
-  const char *file = "/lib/firmware/brcm/brcmfmac43439-sdio.bin";
-  std::ifstream f(file, std::ios::binary);
-  const std::vector<char> b((std::istreambuf_iterator<char>(f)), {});
+  const std::vector<uint8_t> b = Cyw43Host::installed(".bin");
   Table t;
   for (size_t at = 0; at + sizeof t <= b.size(); at += 2) {
     std::memcpy(t.data(), &b[at], sizeof t);
@@ -61,7 +28,7 @@ Table channel_table() {
     if (ok)
       return t;
   }
-  throw std::runtime_error(std::string("no channel table in ") + file);
+  throw std::runtime_error("no channel table in the Wi-Fi's firmware");
 }
 
 // The registers for a carrier of f MHz (after cyw43-fun's cyw_radio_tune): 31 of the radio, and from 32 on 10 of the PHY, which
@@ -86,16 +53,56 @@ std::array<uint16_t, 48> tune_values(const Table &t, int f) {
 }
 } // namespace
 
+namespace {
+struct Ring {
+  uint32_t at = 0, bytes = 0, written = 0, read = 0;
+} g_ring; // (there is one chip, and one of them at a time)
+} // namespace
+
 int Cyw43Chip::open_ring(uint32_t at, uint32_t bytes, uint32_t written) {
-  const int f = ::open((_dir + "/wsdr_ring").c_str(), O_RDWR | O_CLOEXEC);
-  const uint32_t ring[3] = {at, bytes, written};
-  if (f < 0 || ::write(f, ring, sizeof ring) != sizeof ring) {
-    const std::string why = std::strerror(errno);
-    if (f >= 0)
-      ::close(f);
-    throw std::runtime_error("wsdr_ring: " + why);
+  g_ring = {at, bytes, written, 0};
+  return 0;
+}
+void Cyw43Chip::close_ring(int) {}
+
+ssize_t Cyw43Chip::read_ring(int, void *to, size_t n) {
+  auto &h = Cyw43Host::the();
+  auto *b = static_cast<uint8_t *>(to);
+  Ring &r = g_ring;
+  size_t done = 0;
+  uint32_t last = 0; // the block that was read last: the chip may have gone over it meanwhile
+  bool behind = false;
+  for (const double end = now_s() + .1; n - done >= 512;) {
+    h.give_way();
+    Cyw43Host::Turn t(h);
+    const uint32_t have = h.get32(r.written) - r.read;
+    if (have > r.bytes - last)
+      return errno = EPIPE, -1;
+    if (!done)
+      behind = have >= 16384;
+    if (done >= 8192 && (!behind || have < 8192))
+      return static_cast<ssize_t>(done);
+    uint32_t k = static_cast<uint32_t>(std::min({size_t{have}, n - done, size_t{8192}})) & ~511u;
+    if (k < 512 || (k < 8192 && !done && now_s() < end)) {
+      if (done || now_s() > end)
+        break;
+      k = 0;
+    }
+    if (k) {
+      const uint32_t at = r.read % r.bytes;
+      k = std::min(k, r.bytes - at);
+      h.memory(false, r.at + at, b + done, k);
+      r.read += k, done += k, last = k;
+      continue;
+    }
+    h.rest(300); // (without its turn)
   }
-  return f;
+  if (done) {
+    Cyw43Host::Turn t(h);
+    if (h.get32(r.written) - r.read > r.bytes - last)
+      return errno = EPIPE, -1;
+  }
+  return static_cast<ssize_t>(done);
 }
 uint32_t Cyw43Chip::gain_word(int step) {
   // The chip's gain table (ROM 0x8902b0, 0x8903e0, as cyw43-fun lists it): switch, LNA1, LNA2, gm, TIA, digital; 4 bits each
@@ -109,59 +116,41 @@ std::array<uint16_t, 48> Cyw43Chip::tune(int f) {
   static const Table table = channel_table();
   return tune_values(table, f);
 }
-void Cyw43Chip::poke() { run({"iw", "dev", _if, "info"}, false); }
+void Cyw43Chip::poke() {
+  auto &h = Cyw43Host::the();
+  Cyw43Host::Turn t(h);
+  h.poke();
+}
 Cyw43Chip::~Cyw43Chip() { close(); }
-
-std::string Cyw43Chip::find(std::string *ifname) {
-  const std::string base = "/sys/kernel/debug/ieee80211";
-  std::string dir;
-  if (DIR *d = ::opendir(base.c_str())) {
-    while (const dirent *e = ::readdir(d)) {
-      const std::string p = base + "/" + e->d_name;
-      if (e->d_name[0] == '.' || ::access((p + "/wsdr_ring").c_str(), F_OK) != 0)
-        continue;
-      if (DIR *n = ::opendir(("/sys/class/ieee80211/" + std::string(e->d_name) + "/device/net").c_str())) {
-        while (const dirent *i = ::readdir(n))
-          if (i->d_name[0] != '.') {
-            dir = p;
-            if (ifname)
-              *ifname = i->d_name;
-          }
-        ::closedir(n);
-      }
-    }
-    ::closedir(d);
-  }
-  return dir;
-}
-
-std::string Cyw43Chip::find_soon(std::string *ifname) {
-  std::string d;
-  for (const double t = now_s(); (d = find(ifname)).empty() && now_s() - t < 5;)
-    sleep_ms(50);
-  return d;
-}
 
 void Cyw43Chip::open() {
   close();
-  _dir = find_soon(&_if);
-  if (_dir.empty())
-    throw std::runtime_error("no CYW43439 with the app's driver (sdr-up.sh; this needs root)");
-  _ops = ::open((_dir + "/wsdr_ops").c_str(), O_RDWR | O_CLOEXEC);
-  if (_ops < 0)
-    throw std::runtime_error(_dir + ": " + std::strerror(errno));
+  if (!Cyw43Host::the().booted())
+    Cyw43Host::the().boot();
+  _ops = 0;
 }
 
-void Cyw43Chip::close() {
-  if (_ops >= 0)
-    ::close(_ops);
-  _ops = -1;
-}
+void Cyw43Chip::close() { _ops = -1; }
 
 void Cyw43Chip::ops(const std::vector<Op> &o, uint32_t *r, size_t n) {
-  std::lock_guard<std::mutex> l(_one);
-  if (::pwrite(_ops, o.data(), o.size() * sizeof(Op), 0) < 0 || (n && ::pread(_ops, r, 4 * n, 0) != static_cast<ssize_t>(4 * n)))
-    throw std::runtime_error(std::string("the chip does not answer: ") + std::strerror(errno));
+  auto &h = Cyw43Host::the();
+  Cyw43Host::Turn t(h);
+  size_t k = 0;
+  for (size_t i = 0; i < o.size(); i++) {
+    const Op &x = o[i];
+    if (x.op == kRead32) {
+      const uint32_t v = h.get32(x.addr);
+      if (k < n)
+        r[k++] = v;
+    } else if (x.op == kWrite32) {
+      h.put32(x.addr, x.val);
+    } else if (x.op == kWrite16) {
+      h.put16(x.addr, static_cast<uint16_t>(x.val));
+    } else { // kBlock
+      h.memory(true, x.addr, const_cast<Op *>(&o[i + 1]), x.val);
+      i += (x.val + sizeof(Op) - 1) / sizeof(Op);
+    }
+  }
 }
 
 uint32_t Cyw43Chip::get(uint32_t addr) {
@@ -185,24 +174,16 @@ void Cyw43Chip::put(uint32_t addr, const void *data, size_t bytes) {
   }
 }
 
-// The driver loads the chip's firmware anew; its debugfs directory gets another name
-void Cyw43Chip::reset() {
-  const std::string old = find_soon(nullptr);
-  if (old.empty())
-    throw std::runtime_error("the chip is gone: leave the app and start it again");
+bool Cyw43Chip::tidy() { return Cyw43Host::tidy(); }
+
+void Cyw43Chip::lost() {
   close();
-  std::ofstream(old + "/reset") << "1";
-  const double t = now_s();
-  while (now_s() - t < 8) {
-    sleep_ms(100);
-    if (const std::string d = find(&_if); !d.empty() && d != old) {
-      sleep_ms(300);
-      run({"ip", "link", "set", _if, "up"}, true);
-      run({"iw", "dev", _if, "set", "power_save", "off"}, true);
-      return;
-    }
-  }
-  throw std::runtime_error("the chip did not come back after a reset");
+  Cyw43Host::the().lost();
+}
+
+void Cyw43Chip::reset() {
+  close();
+  Cyw43Host::the().boot();
 }
 
 } // namespace wsdr

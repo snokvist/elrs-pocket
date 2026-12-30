@@ -17,7 +17,7 @@ cmake -B build && cmake --build build -j && ctest --test-dir build
 
 ## The package
 
-**All from public parts, as it is released:** on Debian 13 for arm64, for example a Raspberry Pi with the 64-bit system, or a container. As root: it installs what it needs. Not on the Cardputer Zero, whose memory is too small.
+**As it is released:** on Debian 13 for arm64, for example a Raspberry Pi with the 64-bit system, or a container. As root: it installs what it needs. Not on the Cardputer Zero, whose memory is too small.
 
 ```sh
 sudo packaging/build-all.sh out      # out/elrs-pocket_arm64.deb
@@ -29,22 +29,13 @@ sudo packaging/build-all.sh out      # out/elrs-pocket_arm64.deb
 
 ```sh
 cmake -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=your-arm64.cmake && cmake --build build-arm64 -j
-ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- chip/driver/build.sh KDIR linux/drivers/net/wireless/broadcom/brcm80211
 packaging/package.sh build-arm64 out
 ```
 
-## The driver
+## The kernel and the firmware
 
-It has to be built for exactly the kernel that runs.
-
-| | |
-|---|---|
-| Kernel | `6.18.39+rpt-rpi-v8`, package `1:6.18.39-1+rpt1`: all of M5Stack's images from September to December 2026, which hold it back from updates |
-| Headers (`KDIR`) | `linux-headers-6.18.39+rpt-rpi-v8`, `-common-rpi` and `linux-kbuild-6.18.39+rpt`, from Raspberry Pi's archive. `build-all.sh` has their checksums. The programs in `scripts/` are for arm64: to cross-build, put in ones built for the PC from the same kernel's source |
-| Source | `drivers/net/wireless/broadcom/brcm80211` of [raspberrypi/linux](https://github.com/raspberrypi/linux) `ba32401d1a428be5a16e4900d03ec8334f8e5a42`. That is 6.18.70: newer than the kernel, and what was tried |
-| Changes | `chip/driver/brcmfmac-sdr.patch` |
-
-**For another kernel:** change the headers in `build-all.sh`. It may need changes to the patch, and nothing of it has been tried.
+- **Nothing is built for a kernel.** It needs `uio_pdrv_genirq`, `/dev/mem` and `/dev/vcio`, which Raspberry Pi's kernel has. Tried with `6.18.39+rpt-rpi-v8` only.
+- **The Wi-Fi firmware has to be 7.95.75:** the programs on the chip use its addresses. It is not in the package; the installed one is used. For another version these have to be found anew.
 
 ## The programs on the chip
 

@@ -9,16 +9,12 @@ Copyright: 2026 snokvist
 License: GPL-2.0-only
  LICENSE
 
-Files: usr/lib/elrs-pocket/brcmfmac.ko usr/lib/elrs-pocket/brcmfmac-cyw.ko
-Copyright: 2010-2022 Broadcom Corporation
-License: ISC
- brcmfmac-ISC.txt
-
 Files: usr/lib/elrs-pocket/elrs-radio
 Copyright: 2026 snokvist
  2026 Vladimír Smitka (cyw43-fun, parts of the programs for the Wi-Fi chip in it)
-License: GPL-2.0-only and Expat
- LICENSE, cyw43-fun-MIT.txt
+ 2010-2014 Broadcom Corporation (brcmfmac, which its start of the chip follows)
+License: GPL-2.0-only and Expat and ISC
+ LICENSE, cyw43-fun-MIT.txt, brcmfmac-ISC.txt
 
 Files: usr/share/APPLaunch/bin/elrs-pocket
 Copyright: 2026 snokvist
