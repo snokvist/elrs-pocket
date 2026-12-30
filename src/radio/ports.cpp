@@ -109,16 +109,46 @@ void Ports::keep_open() { // again every second, if it does not open
       _tried[w] = t, _port[w].open(_path[w], _baud);
 }
 
+namespace {
+bool is_on(const std::string &f) { // (switched on by a 1 it says 255)
+  int v = 0;
+  return std::ifstream(f) >> v && v;
+}
+bool put(const std::string &f, bool on) { return static_cast<bool>(std::ofstream(f) << on << std::flush) && is_on(f) == on; }
+} // namespace
+
+void Ports::supply() {
+  if (_supply.empty())
+    return;
+  std::lock_guard<std::mutex> l(_supply_m);
+  const bool want = _want, now = want != _wanted;
+  if (_over || (!now && now_s() - _seen < 1))
+    return;
+  if (now && want && !is_on(_supply))
+    _supplied = true, put(_supply, true); // (once: whoever switches it off after that has a reason)
+  else if (!want && _supplied && put(_supply, false)) // (if not, again in a second)
+    _supplied = false;
+  const bool on = is_on(_supply);
+  _top = want ? (on ? "on" : "failed") : !on ? "off" : _supplied ? "failed" : "on";
+  _wanted = want, _seen = now_s();
+}
+
+void Ports::header(bool on) { _header = on, _want = _header && _uart_on; }
+
 void Ports::end() {
   if (_path[Usb].rfind("/dev/ttyGS", 0) == 0)
     std::ofstream(kGadget) << "\n" << std::flush; // (without the lock: this has to work at any time)
+  std::lock_guard<std::mutex> l(_supply_m);
+  _over = true; // (nothing switches it on after this)
+  if (_supplied && put(_supply, false))
+    _supplied = false;
 }
 
 void Ports::uart(bool on, int baud) {
   std::lock_guard<std::mutex> l(_m);
   if (on != _uart_on || baud != _baud)
     _port[Uart].shut(), _at[Uart] = _tried[Uart] = -1e9;
-  _uart_on = on, _baud = baud;
+  _uart_on = on, _baud = baud, _want = _header && _uart_on;
 }
 
 void Ports::send(const crsf::Frame &f, int but) {
@@ -188,5 +218,5 @@ std::string Ports::status() {
   const char *usb = _path[Usb].empty() ? "none" : _port[Usb].is_open() ? "ready" : "idle";
   const char *uart = !_uart_on ? "off" : _port[Uart].is_open() ? "ready" : "failed";
   const double t = now_s();
-  return std::string("ports ") + usb + (t - _at[Usb] < 0.5 ? " 1 " : " 0 ") + uart + (t - _at[Uart] < 0.5 ? " 1" : " 0");
+  return std::string("ports ") + usb + (t - _at[Usb] < 0.5 ? " 1 " : " 0 ") + uart + (t - _at[Uart] < 0.5 ? " 1 " : " 0 ") + (_supply.empty() ? "none" : _top.load());
 }

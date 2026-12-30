@@ -23,6 +23,7 @@ The board has no Wi-Fi while the app runs; it comes back some 5 s after. The fir
 | Tab | the other page |
 | P | another phrase |
 | U, B | the UART on or off; its baud rate (420000, 400000, 115200, 921600) |
+| E E | the UART on the top connector as well. **This puts 5 V on that connector's pin 6.** Off at first, and kept until E, once, or U switches it off |
 | M | sounds on or off, while it sends too |
 | Esc Esc | leave |
 | A | RECEIVE, when the radio's Model Match is on: accept this model's sticks, or no more |
@@ -135,7 +136,7 @@ CRSF, 8N1, both directions, the same on both.
 | Port | Where | |
 |---|---|---|
 | USB | the **right USB-C** port | `/dev/ttyACM*` on Linux, a COM port on Windows; any baud rate |
-| UART | Grove: **yellow = TX, white = RX**, black = GND. Also pins 12 (TX) and 14 (RX) of the top connector | **3.3 V**, `/dev/serial0`. Not inverted |
+| UART | Grove: **yellow = TX, white = RX**, black = GND. With E E also the top connector: **pin 12 = TX, 14 = RX, 4 = GND** | **3.3 V** on Grove, `/dev/serial0`. Not inverted |
 
 - **USB works only with the switch on the board's left side at "slave" (left/up).** The board's USB-A, left USB-C and Ethernet are off then: that is how
   the board is wired. At "host" everything else works, the UART too, and the page says "no computer".
@@ -153,6 +154,9 @@ CRSF, 8N1, both directions, the same on both.
   second it stops sending; it begins again by itself once they are back **and AUX1 has been low**. The same if AUX1 goes high while the chip still starts.
   The port they come from does not get the channels back: an echo would keep them alive.
 - While receiving, what comes in is only used when it answers the radio.
+- **The top connector's UART pins are only connected while its 5 V output is on** (that is how the board is wired), and that is off after each start of the board. E, pressed twice,
+  has the app switch it on: while the app runs and the UART is on, and off again after that, unless it was on before. The bottom line says TOP while it is on, and "no TOP" if it did not go on. Then there are 5 V on pin 6: connect nothing there that has power of
+  its own, such as a USB adapter's VCC. The level of its signals has not been measured. It is the same UART as Grove's: use one of the two.
 - The Grove port's 5 V is off, and this app leaves it so (Settings > ExtPort). Do not switch it on if what you connect has power of its own.
 - The UART's bits were measured 1 to 2.5 % longer than they should be, which serial receivers allow for.
 - If M5Stack's ADB is on, the USB port is taken, and this app does without.
@@ -180,10 +184,12 @@ CRSF, 8N1, both directions, the same on both.
 | RECEIVE going through the motions of an answer, transmitter off, on the board, up to 125 a second | all at their time; it does not hear from 0.35 ms before to 0.15 ms after one (0.25 when it looks at the temperature) |
 | RECEIVE answering a real radio (2026-12-30; 1:4, and 1:2 for some 5 s after it connects; lowest power) | it shows signal strength and link quality at all six rates. 500 Hz, ten minutes: 223872 of 223995 packets read, 75551 answers, 9 left out, the chip at 50 °C at most. 333, 250 and 100 Hz, some 30 s each: 3 or 4 packets missed; 50 Hz, 25 s: 5. 150 Hz was only tried for 8 s, nearly all of it at 1:2: 25 missed, all in the first second |
 | The same, with a made flight controller on a pseudo terminal in place of the USB port, and changes in the radio's menu | battery, GPS and flight mode show up on the radio; at 500 Hz another telemetry ratio, "Send VTx" and another model, and back: the connection came back each time |
+| UART on the top connector to a computer (FT232R adapter; 2026-12-30), transmitter off | without the connector's 5 V nothing comes through, either way. With it, 200 of 200 lines each way at 115200, 400000, 420000 and 921600 baud. TRANSMIT at 50, 250 and 500 Hz with 250 CRSF frames a second from there: all sticks looked at were right, the timing frames came back whole; when the computer fell silent it stopped sending. The 5 V go off at the end, also when the radio program is killed |
+| The whole way round on one computer (2026-12-30): 400 CRSF frames a second into the UART on the top connector, over the air at 1/8 power, disarmed, and out of a real receiver's USB port in the same room; some 7 s at each of the six rates | 264 of 264 jumps of a stick and 48 of 48 of AUX2, no wrong frame in 10843, quality 99 to 100 %. Delay (medians, a source that does not follow the timing frames), 50 to 500 Hz: 28, 17, 13, 7.7, 6.4 and 4.9 ms. Battery frames given to the receiver came back at the UART in 0.4 to 2.4 s. When the computer fell silent the receiver's channels stopped 0.5 s later |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
-**Not tried yet:** RECEIVE's answers at more than the lowest power, over a distance, for longer than ten minutes, or with a real flight controller; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio with 12 or 16 channels; sticks from a real computer over USB; the UART with anything connected (one try showed
-nothing at the other end, not cleared up yet); timing frames with a real EdgeTX radio; range, long runs.
+**Not tried yet:** RECEIVE's answers at more than the lowest power, over a distance, for longer than ten minutes, or with a real flight controller; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio with 12 or 16 channels; sticks from a real computer over USB; the UART with a flight controller or a
+radio; timing frames with a real EdgeTX radio; range, long runs.
 
 ## Building
 

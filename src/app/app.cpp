@@ -51,6 +51,8 @@ void Settings::load() {
       source = v;
     else if (k == "uart")
       uart = n != 0;
+    else if (k == "top")
+      top = n != 0;
     else if (k == "sound")
       sound = n != 0;
     else if (k == "answers")
@@ -64,6 +66,7 @@ void Settings::load() {
     else if (k == "rate" && std::find(std::begin(kRates), std::end(kRates), n) != std::end(kRates))
       rate = n;
   }
+  top &= uart; // (never on by the UART's key alone)
 }
 
 std::string Settings::models_line() const {
@@ -78,7 +81,7 @@ std::string Settings::save() const {
   const std::string f = settings_file(), dir = f.substr(0, f.rfind('/')), part = f + ".new";
   ::mkdir(dir.substr(0, dir.rfind('/')).c_str(), 0755);
   ::mkdir(dir.c_str(), 0700);
-  const std::string all = "phrase " + phrase + "\n" + models_line() + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nrate " + std::to_string(rate) + "\nsound " + (sound ? "1" : "0") + "\nanswers " + (answers ? "1" : "0") + "\nanswer " + (answer ? "1" : "0") + "\n";
+  const std::string all = "phrase " + phrase + "\n" + models_line() + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\ntop " + (top ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nrate " + std::to_string(rate) + "\nsound " + (sound ? "1" : "0") + "\nanswers " + (answers ? "1" : "0") + "\nanswer " + (answer ? "1" : "0") + "\n";
   const int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   bool ok = fd >= 0 && ::fchmod(fd, 0600) == 0 && ::write(fd, all.data(), all.size()) == static_cast<ssize_t>(all.size()) && ::fsync(fd) == 0;
   std::string why = ok ? "" : std::strerror(errno);
@@ -139,6 +142,7 @@ void App::orders() {
 
 void App::changed() {
   _radio.tell(_set.uart ? "uart " + std::to_string(_set.uart_baud) : "uart off");
+  _radio.tell(_set.top ? "top on" : "top off");
   _radio.tell("source " + _set.source);
   _radio.tell("stages " + std::to_string(_set.stages));
   _radio.tell("rate " + std::to_string(_set.rate));
@@ -188,6 +192,8 @@ void App::typing(const Press &p) {
 }
 
 void App::key(const Press &p, Canvas &c) {
+  if (p.code != KEY_E)
+    _top = -10;
   if (p.code == KEY_F12) { // Fn+P
     if (_typing)
       return _toast.show("not while the phrase is there to see");
@@ -218,7 +224,7 @@ void App::key(const Press &p, Canvas &c) {
   }
   if (on_air && _set.source == "keys")
     _keys.press(p); // (its letters are none of those below)
-  if (on_air && (p.code == KEY_TAB || p.code == KEY_P || p.code == KEY_O || p.code == KEY_V || p.code == KEY_R || p.code == KEY_T || p.code == KEY_U || p.code == KEY_B))
+  if (on_air && (p.code == KEY_TAB || p.code == KEY_P || p.code == KEY_O || p.code == KEY_V || p.code == KEY_R || p.code == KEY_T || p.code == KEY_U || p.code == KEY_B || p.code == KEY_E))
     return _toast.show("Esc stops sending first");
   const bool armed = _page == Page::Rx && _radio.state == "locked" && _radio.sticks && _radio.ch[4] > 992;
   if (armed && (p.code == KEY_T || (p.code == KEY_V && _set.answer))) // (it begins anew then: some seconds without channels)
@@ -226,8 +232,16 @@ void App::key(const Press &p, Canvas &c) {
   switch (p.code) {
   case KEY_TAB: return go(_page == Page::Rx ? Page::Tx : Page::Rx);
   case KEY_P: _typing = true, _typed.clear(); return;
-  case KEY_U: _set.uart = !_set.uart; break;
+  case KEY_U: _set.uart = !_set.uart, _set.top = false; break; // (the top connector's 5 V come from E E alone)
   case KEY_B: _set.uart_baud = after(kBauds, _set.uart_baud), _set.uart = true; break;
+  case KEY_E:
+    if (!_set.top && _t - _top < 0.3) // (nobody has read it yet: a stall, or a bounce)
+      return;
+    if (!_set.top && _t - _top > 3) // (something may be connected there that must not get them)
+      return _top = _t, _toast.show("E again: 5 V on the top connector's pin 6", 3000);
+    _set.top = !_set.top, _set.uart |= _set.top, _top = -10;
+    _toast.show(_set.top ? "top connector: 5 V while the radio runs" : "top connector off, unless it was on before");
+    break;
   case KEY_ENTER:
     if (on_air)
       return;
@@ -358,6 +372,7 @@ void App::draw_ports(Canvas &c) {
   x = c.text(170, 131, "UART ", kDim);
   const std::string baud = std::to_string(_set.uart_baud);
   x = c.text(x, 131, !_set.uart ? "off" : _radio.uart == "failed" ? "failed" : baud, !_set.uart ? kDim : _radio.uart == "failed" ? kErr : _radio.uart == "ready" ? kOk : kDim);
+  x = c.text(x, 131, _radio.top_words(_set.top), _radio.top == "on" ? kOk : _radio.top.empty() || _radio.top == "off" ? kDim : kErr);
   if (_radio.uart_in)
     c.text(x, 131, " in", kTrace);
 }
@@ -376,9 +391,9 @@ void App::draw(Canvas &c) {
     const int y = draw_wrapped(c, 16, 30, kScreenW - 32, a, kText, 118);
     draw_wrapped(c, 16, y + 4, kScreenW - 32, b, kDim, 118);
   };
-  std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = std::string("U UART on/off  B its baud rate  M ") + (_set.sound ? "mute" : "unmute");
+  std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = std::string("U UART on/off  B baud rate  E top conn.  M ") + (_set.sound ? "mute" : "unmute");
   if (rx)
-    k2 = _set.answer ? "T ANSWERS the radio  V " + std::to_string(_set.stages) + "/8  U B UART  M " + (_set.sound ? "mute" : "unmute") : "T answer the radio  U B UART  M " + std::string(_set.sound ? "mute" : "unmute");
+    k2 = _set.answer ? "T ANSWERS the radio  V " + std::to_string(_set.stages) + "/8  U B E UART  M " + (_set.sound ? "mute" : "unmute") : "T answer the radio  U B E UART  M " + std::string(_set.sound ? "mute" : "unmute");
   char b[64];
   if (_typing) {
     draw_box(c, 8, 24, kScreenW - 16, 96);
@@ -417,7 +432,7 @@ void App::draw(Canvas &c) {
     std::snprintf(b, sizeof b, "Sticks from %s.", from);
     s == "off" ? message(b, "Whatever is bound to this phrase will obey. Take the propellers off, and try its failsafe first. A radio with this phrase must be off.")
                : message("Turning the board's Wi-Fi chip into a radio...", "");
-    std::snprintf(b, sizeof b, "O sticks  R %d Hz  V %d/8  T telemetry %s  U B UART", _set.rate, _set.stages, _set.answers ? "on" : "off"), k2 = b;
+    std::snprintf(b, sizeof b, "O sticks  R %d Hz  V %d/8  T telem. %s  U B E UART", _set.rate, _set.stages, _set.answers ? "on" : "off"), k2 = b;
     if (s == "starting")
       k1 = "Esc STOP", k2.clear();
   } else {

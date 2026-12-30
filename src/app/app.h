@@ -20,6 +20,7 @@ namespace app {
 struct Settings { // ~/.config/elrs-pocket/settings, for its owner's eyes only: the phrase is in it
   std::string phrase, source = "keys";
   int uart_baud = 420000, stages = 2, rate = 50; // rate: packets a second, to send
+  bool top = false; // the UART on the top connector as well. That puts 5 V on a pin of it: only after E E, and not without uart
   bool uart = true, sound = true, answers = true; // answers: the receiver's, while sending (telemetry)
   bool answer = false; // while receiving: answer the radio, as a real receiver does. That is sending
   uint64_t models = 0; // bit N: with the radio's Model Match on, model N's sticks are handed on. The phrase's: another one begins without any
@@ -63,7 +64,7 @@ private:
   Speaker _speaker;
   std::string _command, _shots, _typed, _line;
   bool _typing = false, _ended = false, _unsaved = false; // _unsaved: the settings; the card can be slow, and while it sends nothing may wait for it
-  double _t = 0, _esc = -10, _told = 0;
+  double _t = 0, _esc = -10, _top = -10, _told = 0; // _esc, _top: when that key was pressed, which has to be pressed twice
   int _model = -1;       // the radio's model and state, as they have been since _model_at
   std::string _state;
   double _model_at = 0;

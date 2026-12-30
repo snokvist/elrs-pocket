@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The radio: a program of its own because it needs root. packaging/elrs-radio.sh starts it once the board's Wi-Fi chip is in SDR mode,
 // and gives the Wi-Fi back after it. The app (src/app) tells it what to do; it can do without a screen as well.
-//   elrs-radio [--usb TTY] [--uart TTY] [--dry]
+//   elrs-radio [--usb TTY] [--uart TTY] [--top FILE] [--dry]      FILE: a 1 in it switches the top connector's 5 V output on
 //   in, lines:  "phrase TEXT"   first of all
 //               "mode off|rx|tx"
 //               "source keys|usb|uart", "stages 1|2|4|8", "rate 50|100|150|250|333|500", "answers on|off"   the transmitter's; they count from the next "mode tx" on
 //               "answer on|off"   "mode rx" answers the radio, so that it shows a connection: IT SENDS THEN, with as much power as "stages" says. From the next "mode rx" on
 //               "keys CH1 CH2 CH3 CH4 AUX"   0..1023 each; AUX: bit 0 AUX1 .. bit 7 AUX8. At least 3 a second, or it stops sending
 //               "uart off|BAUD"
+//               "top on|off"   the UART on the top connector as well: THAT PUTS 5 V ON ITS PIN 6, as long as the UART is on
 //               "models none|N .."   whose sticks "mode rx" hands on when the radio's Model Match is on; at once
 //               the end of the input is the end of the program
 //   (each "mode" is a new start: after a new phrase say it again)
@@ -821,6 +822,8 @@ void order(const std::string &l, Ports &ports) {
       g_mode = v == "rx" ? Doing::Rx : v == "tx" ? Doing::Tx : Doing::Off, g_turn++;
     else if (what == "uart")
       v == "off" ? ports.uart(false, 420000) : ports.uart(true, std::clamp(std::atoi(v.c_str()), 9600, 4000000));
+    else if (what == "top")
+      ports.header(v == "on");
     std::lock_guard<std::mutex> g(g_orders.m);
     if (what == "source" && (v == "keys" || v == "usb" || v == "uart"))
       g_orders.source = v;
@@ -843,7 +846,7 @@ bool wanted() {
 } // namespace
 
 int main(int argc, char **argv) {
-  std::string usb, uart;
+  std::string usb, uart, top;
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
     if (a == "--wanted")
@@ -854,15 +857,17 @@ int main(int argc, char **argv) {
       usb = argv[++i];
     else if (a == "--uart" && i + 1 < argc)
       uart = argv[++i];
+    else if (a == "--top" && i + 1 < argc)
+      top = argv[++i];
     else
-      return std::fprintf(stderr, "elrs-radio [--usb TTY] [--uart TTY] [--dry], and orders on its input: see src/radio/main.cpp\n"), 2;
+      return std::fprintf(stderr, "elrs-radio [--usb TTY] [--uart TTY] [--top FILE] [--dry], and orders on its input: see src/radio/main.cpp\n"), 2;
   }
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   std::signal(SIGPIPE, SIG_IGN);
   for (const int s : {SIGTERM, SIGINT, SIGHUP})
     std::signal(s, [](int) { g_stop = true; });
   no_waiting();
-  Ports ports(usb, uart);
+  Ports ports(usb, uart, top);
   // From here on it ends by _exit(): exit() would wait for the lock on the input that the first thread holds while it reads
   std::thread([&ports] {
     before_others(kSerial); // (the keys come in here)
@@ -883,6 +888,10 @@ int main(int argc, char **argv) {
       if (const std::string s = ports.status(); s != said)
         std::puts(s.c_str()), said = s;
     }
+  }).detach();
+  std::thread([&ports] {
+    for (;; sleep_ms(20))
+      ports.supply();
   }).detach();
   int failed = 0;
   bool off = false;
