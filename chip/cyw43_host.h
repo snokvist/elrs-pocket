@@ -43,6 +43,8 @@ public:
   void rest(int us); // in one's turn: lets others have it so long
   void poke();                                                      // a request to the firmware whose answer nobody waits for
   std::string version();
+  static void tidy(); // what a run left behind that was killed (its DMA). Before the chip is given back to the Wi-Fi
+  static std::vector<uint8_t> installed(const std::string &end); // the Wi-Fi firmware's file with that end
 
 private:
   friend class Turn;
@@ -56,6 +58,13 @@ private:
   std::mutex _m;
   std::atomic<int> _wait{0};
 
+  // Long reads by the SoC's DMA, not by this CPU
+  volatile uint32_t *_dma = nullptr; // its channel; none: by hand
+  volatile uint64_t *_vc = nullptr;  // memory of the VideoCore's: a control block, then the data
+  uint32_t _vc_bus = 0;
+  bool _by_hand = false; // there is no DMA to be had
+  void dma_open();
+  void dma_read(uint32_t a, void *p, unsigned n);
   void map();
   uint32_t rd(int a) const { return _r[a / 4]; }
   void wr(int a, uint32_t v);

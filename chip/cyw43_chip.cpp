@@ -18,9 +18,7 @@ double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock:
 // What the firmware writes into the radio for each channel: 14 rows of 33, the first two the channel and its MHz
 using Table = Cyw43Chip::Table;
 Table channel_table() {
-  const char *file = "/lib/firmware/brcm/brcmfmac43439-sdio.bin";
-  std::ifstream f(file, std::ios::binary);
-  const std::vector<char> b((std::istreambuf_iterator<char>(f)), {});
+  const std::vector<uint8_t> b = Cyw43Host::installed(".bin");
   Table t;
   for (size_t at = 0; at + sizeof t <= b.size(); at += 2) {
     std::memcpy(t.data(), &b[at], sizeof t);
@@ -30,7 +28,7 @@ Table channel_table() {
     if (ok)
       return t;
   }
-  throw std::runtime_error(std::string("no channel table in ") + file);
+  throw std::runtime_error("no channel table in the Wi-Fi's firmware");
 }
 
 // The registers for a carrier of f MHz (after cyw43-fun's cyw_radio_tune): 31 of the radio, and from 32 on 10 of the PHY, which
@@ -175,6 +173,8 @@ void Cyw43Chip::put(uint32_t addr, const void *data, size_t bytes) {
     ops(o);
   }
 }
+
+void Cyw43Chip::tidy() { Cyw43Host::tidy(); }
 
 void Cyw43Chip::lost() {
   close();

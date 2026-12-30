@@ -21,6 +21,7 @@ public:
   using Table = std::array<std::array<uint16_t, 33>, 13>;
   Cyw43Chip() = default;
   ~Cyw43Chip();
+  static void tidy(); // what a run left behind that was killed
   Cyw43Chip(const Cyw43Chip &) = delete;
   Cyw43Chip &operator=(const Cyw43Chip &) = delete;
 

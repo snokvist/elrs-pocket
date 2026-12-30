@@ -7,7 +7,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <sstream>
 #include <stdexcept>
@@ -15,7 +17,9 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace wsdr {
@@ -41,7 +45,7 @@ std::vector<uint8_t> file(const std::string &f) {
 }
 
 // The installed files, as the kernel would look for them: the board's own first
-std::vector<uint8_t> installed(const std::string &end) {
+std::vector<uint8_t> installed_file(const std::string &end) {
   for (const char *dir : {"/lib/firmware/updates/brcm/", "/lib/firmware/brcm/"})
     for (const char *name : {"brcmfmac43439-sdio.raspberrypi,0-compute-module", "brcmfmac43439-sdio"})
       if (auto b = file(std::string(dir) + name + end); !b.empty())
@@ -79,6 +83,8 @@ std::vector<uint8_t> settings(const std::vector<uint8_t> &text) {
   return v;
 }
 } // namespace
+
+std::vector<uint8_t> Cyw43Host::installed(const std::string &end) { return installed_file(end); }
 
 Cyw43Host &Cyw43Host::the() {
   static Cyw43Host h;
@@ -228,6 +234,143 @@ void Cyw43Host::data(bool write, int fn, uint32_t a, void *p, unsigned n, bool f
   wr(kInt, kDataDone | 0x30);
 }
 
+// ---- reads by DMA
+// By hand a read keeps a core busy for as long as the card's lines are: 58 % of the time for 10 MB/s. The SoC's DMA does it for a third of that.
+// It is the kernel's (bcm2835-dma), and nothing reserves a channel of it for a program: this takes the one the kernel gives away last, and looks
+// that nobody has used it. It writes to memory of the VideoCore's, which Linux never gives to anybody: were this process killed in the
+// middle, the transfer ends there, and tidy() clears up. Whatever is missing for it, or fails: by hand, as long as this process runs.
+namespace {
+constexpr int kChannel = 14;
+constexpr uint32_t kDmaPhys = 0x3f007000, kFifoBus = 0x7e300020, kDreq = 11; // (the controller's "dmas" in the device tree)
+constexpr uint32_t kActive = 1, kEnded = 2, kDmaReset = 1u << 31;
+constexpr uint32_t kTi = 1u << 3 | 1u << 4 | 1u << 10 | kDreq << 16; // wait for each write; the target goes on; the source asks; who asks
+constexpr size_t kVcBytes = 65536, kVcData = 64;                      // (a control block is 32 bytes, at an address of 32)
+enum { kCs = 0, kCb = 1, kLen = 5 };                                  // the channel's registers, in words
+const char *const kHandle = "/run/elrs-radio.vcmem";
+
+#ifdef __aarch64__
+void barrier() { asm volatile("dsb sy" ::: "memory"); }
+// That memory is a device to Linux: whole words at their own addresses only, and each one is fetched from the memory itself. 16 bytes at a time
+void from_device(void *to, const uint8_t *from, unsigned n) {
+  auto *t = static_cast<uint8_t *>(to);
+  for (unsigned i = 0; i < n; i += 64)
+    asm volatile("ldp q0, q1, [%0]\n ldp q2, q3, [%0, #32]\n stp q0, q1, [%1]\n stp q2, q3, [%1, #32]" ::"r"(from + i), "r"(t + i) : "v0", "v1", "v2", "v3", "memory");
+}
+#else // (the tests' computer, which has no such chip)
+void barrier() {}
+void from_device(void *to, const uint8_t *from, unsigned n) { std::memcpy(to, from, n); }
+#endif
+
+uint32_t vc(int fd, uint32_t tag, std::initializer_list<uint32_t> in) { // a request to the VideoCore; its first answer
+  uint32_t m[12] = {0, 0, tag, 12, static_cast<uint32_t>(4 * in.size())};
+  std::copy(in.begin(), in.end(), m + 5);
+  m[0] = sizeof m;
+  if (::ioctl(fd, _IOWR(100, 0, char *), m) < 0 || m[1] != 0x80000000)
+    return 0;
+  return m[5];
+}
+} // namespace
+
+// What a run left behind, however it ended: its transfer first, then its memory. Nothing, if there was none
+void Cyw43Host::tidy() {
+  uint32_t old = 0;
+  std::ifstream f{kHandle};
+  if (!(f >> old) || !old)
+    return;
+  const int mem = ::open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC), box = ::open("/dev/vcio", O_RDWR | O_CLOEXEC);
+  void *regs = mem < 0 ? MAP_FAILED : ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mem, kDmaPhys);
+  if (regs != MAP_FAILED && box >= 0) {
+    auto *d = static_cast<volatile uint32_t *>(regs) + 0x100 / 4 * kChannel;
+    d[kCs] = kDmaReset;
+    d[kCb] = 0; // (nobody's)
+    barrier();
+    vc(box, 0x3000e, {old}), vc(box, 0x3000f, {old});
+    ::unlink(kHandle);
+  }
+  if (regs != MAP_FAILED)
+    ::munmap(regs, 4096);
+  if (mem >= 0)
+    ::close(mem);
+  if (box >= 0)
+    ::close(box);
+}
+
+void Cyw43Host::dma_open() {
+  const char *want = std::getenv("ELRS_DMA"); // (0: by hand, to compare)
+  if (_dma || _by_hand || (want && *want == '0'))
+    return;
+  _by_hand = true; // (until all is there)
+  tidy();
+  const int mem = ::open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC), box = ::open("/dev/vcio", O_RDWR | O_CLOEXEC);
+  void *regs = mem < 0 || box < 0 ? MAP_FAILED : ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mem, kDmaPhys);
+  const char *why = "no /dev/mem or /dev/vcio";
+  if (regs != MAP_FAILED) {
+    auto *d = static_cast<volatile uint32_t *>(regs) + 0x100 / 4 * kChannel;
+    if (why = "its channel is somebody's"; !(d[kCs] & kActive) && !d[kCb]) {
+      why = "no memory from the VideoCore";
+      const uint32_t handle = vc(box, 0x3000c, {kVcBytes, 4096, 4}); // (4: at an address that goes past the VideoCore's cache)
+      if (handle)
+        std::ofstream(kHandle) << handle << std::endl;
+      const uint32_t bus = handle ? vc(box, 0x3000d, {handle}) : 0;
+      void *m = bus ? ::mmap(nullptr, kVcBytes, PROT_READ | PROT_WRITE, MAP_SHARED, mem, bus & 0x3fffffff) : MAP_FAILED;
+      if (m != MAP_FAILED)
+        _vc = static_cast<volatile uint64_t *>(m), _vc_bus = bus, _dma = d, _by_hand = false;
+    }
+    if (!_dma)
+      ::munmap(regs, 4096);
+  }
+  if (mem >= 0)
+    ::close(mem);
+  if (box >= 0)
+    ::close(box);
+  if (_by_hand)
+    std::fprintf(stderr, "the chip is read by hand, which takes more of the CPU: %s\n", why);
+}
+
+// As data() reads blocks of function 1, but the DMA empties the controller's buffer, and this thread sleeps meanwhile
+void Cyw43Host::dma_read(uint32_t a, void *p, unsigned n) {
+  const unsigned count = n / kBlock;
+  if (!n || n % kBlock || count > 511 || n > kVcBytes - kVcData)
+    fail("a transfer of " + std::to_string(n) + " bytes");
+  for (const double e = now_s() + .1; rd(kState) & 3;)
+    if (now_s() > e)
+      broken(1, "busy before data");
+  auto *cb = reinterpret_cast<volatile uint32_t *>(_vc);
+  const uint32_t block[6] = {kTi, kFifoBus, _vc_bus + static_cast<uint32_t>(kVcData), n, 0, 0}; // what, from, to, bytes, no stride, none after it
+  for (int i = 0; i < 6; i++)
+    cb[i] = block[i];
+  barrier(); // (the block is in the memory before the channel looks)
+  _dma[kCs] = kDmaReset;
+  _dma[kCb] = _vc_bus;
+  struct Ends { // (however this is left: a channel that still waits would take the data of the next transfer)
+    volatile uint32_t *d;
+    ~Ends() { d[kCs] = kDmaReset; }
+  } ends{_dma};
+  _dma[kCs] = kActive | kEnded | 4 | 8u << 16 | 8u << 20 | 1u << 28; // it waits for the controller's first word
+  wr(kBlk, count << 16 | kBlock);
+  const double t = now_s();
+  const uint32_t r5 = command(53, 1u << 28 | 1u << 27 | 1u << 26 | a << 9 | count, 2, true, 1u << 21 | 0x22 | 0x10);
+  if (r5 & 0xcb00)
+    broken(1, "it refuses a transfer");
+  // Asleep for as long as the card's lines take (17.2 MB/s). To wake up late costs nothing: the ring has room for 13 ms at least
+  const timespec ts{0, static_cast<long>(n / 17.2e6 * 1e9)};
+  ::clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, nullptr);
+  for (unsigned spin = 0; _dma[kCs] & kActive; spin++)
+    if (spin % 16 == 15)
+      if (const uint32_t i = rd(kInt); (i & kErr) || now_s() - t > .2) {
+        const uint32_t left = _dma[kLen];
+        _dma = nullptr, _by_hand = true;
+        broken(1, "data by DMA, " + std::to_string(left) + " bytes left");
+      }
+  for (const double e = now_s() + .2; !(rd(kInt) & (kDataDone | kErr)) && now_s() < e;) {
+  }
+  if (const uint32_t i = rd(kInt); (i & kErr) || !(i & kDataDone))
+    broken(1, "a transfer fails at its end");
+  wr(kInt, kDataDone | 0x30);
+  barrier();
+  from_device(p, reinterpret_cast<const uint8_t *>(const_cast<const uint64_t *>(_vc)) + kVcData, n);
+}
+
 // ---- the chip's memory and registers
 void Cyw43Host::window(uint32_t a) {
   if (a >> 15 == _window)
@@ -260,7 +403,11 @@ void Cyw43Host::memory(bool write, uint32_t a, void *p, size_t n) {
   while (n) {
     const size_t left = 0x8000 - (a & 0x7fff), most = std::min({n, left, size_t{16384}});
     const size_t k = most > kBlock ? most / kBlock * kBlock : most;
-    window(a), data(write, 1, (a & 0x7fff) | kWord, b, static_cast<unsigned>(k));
+    window(a);
+    if (!write && _dma && k >= 1024)
+      dma_read((a & 0x7fff) | kWord, b, static_cast<unsigned>(k));
+    else
+      data(write, 1, (a & 0x7fff) | kWord, b, static_cast<unsigned>(k));
     a += static_cast<uint32_t>(k), b += k, n -= k;
   }
 }
@@ -401,7 +548,7 @@ void Cyw43Host::poke() { send(1, false, "\0\0\0", 4); }
 
 void Cyw43Host::boot() {
   Turn t(*this);
-  map(), off(), sleep_us(50000);
+  map(), dma_open(), off(), sleep_us(50000);
   if (std::system(("pinctrl set " + std::to_string(kWlOn) + " op dh").c_str()) != 0)
     fail("no pinctrl");
   sleep_us(150000);
