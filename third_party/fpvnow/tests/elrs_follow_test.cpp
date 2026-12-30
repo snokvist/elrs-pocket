@@ -25,21 +25,21 @@ struct Models {
 };
 
 // weak: once the link is found, its packets are this many times weaker. jitter: s, each packet that much early or late, or on time. by: samples a feed
-static void follow(int rate, float weak, double ppm, bool away, const char *phrase = "test phrase", double jitter = 0, size_t by = 8192, Models models = {}) {
+static void follow(int rate, float weak, double ppm, bool away, const char *phrase = "test phrase", double jitter = 0, size_t by = 8192, Models models = {}, int ota = 3) {
   const float noise = 0.4f;
   const double fs = 5e6, off = 0.4e6;
   const Mode &m = *mode_for(rate);
   const Uid uid = uid_of_phrase(phrase);
   const bool mirrored = !(uid[5] & 1); // (its chirps run the other way)
-  const uint16_t seed = static_cast<uint16_t>(((uid[4] << 8 | uid[5]) ^ 3) & 0x3FFF);
-  const auto seq = hop_sequence(uid);
-  Follower f(uid, fs, off);
+  const uint16_t seed = seed16(uid, ota);
+  const auto seq = hop_sequence(uid, ota);
+  Follower f(uid, fs, off, ota);
   std::mt19937 rng(static_cast<unsigned>(rate));
   std::normal_distribution<float> g(0, noise);
   std::vector<std::complex<float>> hiss(1 << 18);
   for (auto &v : hiss) v = {g(rng), g(rng)};
   const double period = m.slot_us * 1e-6 * fs * (1 + ppm * 1e-6), secs = away ? 9 : 5;
-  int tuned = kSyncChannel, sent = 0, read = 0, wrong = 0, tlm = 0;
+  int tuned = sync_channel(ota), sent = 0, read = 0, wrong = 0, tlm = 0;
   std::deque<Follower::Hop> todo;
   std::vector<Follower::Slot> slots;
   std::vector<Follower::Hop> hops;
@@ -63,21 +63,23 @@ static void follow(int rate, float weak, double ppm, bool away, const char *phra
         uint8_t b[kFullBytes] = {0};
         const bool full = m.bytes == kFullBytes;
         bool strange = false;
-        if (chan == kSyncChannel && slot % m.hop_every == m.hop_every - 1) { // a sync packet; telemetry 1:8
+        const uint16_t count = static_cast<uint16_t>(ota == 4 ? nonce : 0); // (in version 4 the CRC takes it in, but not a sync packet's)
+        if (chan == sync_channel(ota) && slot % m.hop_every == m.hop_every - 1) { // a sync packet; telemetry 1:8
           model = static_cast<double>(t) < 2.5 * fs ? models.first : models.then;
           const uint8_t s[kBytes] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(nonce), static_cast<uint8_t>(5 << 1 | (rate == 333)), uid[3], uid[4], static_cast<uint8_t>(uid[5] ^ (model < 0 ? 0 : ~model & 63)), 0};
           std::copy(s, s + kBytes, b), b[7] = 0;
+          if (ota == 4) b[4] = s[3], b[3] = static_cast<uint8_t>(rate_number4(rate));
           if (!full) set_crc(b, seed);
         } else {
           stick = static_cast<int>(rng() % 1024);
           const uint64_t w = static_cast<uint64_t>(stick) | 512ull << 10 | 100ull << 20 | 900ull << 30;
           for (int j = 0; j < 5; j++) b[1 + j] = static_cast<uint8_t>(w >> (8 * j));
           if (full) b[6] = static_cast<uint8_t>(stick >> 2), b[10] = 77;
-          else set_crc(b, static_cast<uint16_t>(seed ^ (slot % m.hop_every + 1) << 8)); // "wide" switches
+          else set_crc(b, static_cast<uint16_t>(ota == 4 ? seed ^ count : seed ^ (slot % m.hop_every + 1) << 8)); // "wide" switches
         }
         if (full) { // (its CRC takes all 16 bits of the seed)
           strange = slot % 97 == 96; // (one of a link whose seed differs in the first bit only)
-          const uint16_t c = crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3 ^ strange << 15));
+          const uint16_t c = crc16(b, 11, static_cast<uint16_t>(seed ^ (packet_type(b) == kSync ? 0 : count) ^ strange << 15));
           b[11] = static_cast<uint8_t>(c), b[12] = static_cast<uint8_t>(c >> 8);
         }
         sticks.push_back(strange ? -2 : b[0] >> 0 & 3 ? -1 : stick);
@@ -109,6 +111,7 @@ static void follow(int rate, float weak, double ppm, bool away, const char *phra
       CHECK(std::abs(static_cast<double>(s.at) - 1000 - static_cast<double>(k) * period) < 0.1e-3 * fs + 0.5 * jitter * fs);
       tlm += s.telemetry;
       if (s.telemetry) CHECK(k % 8 == 0);
+      if (s.ok) CHECK(s.sure == (ota == 3 || k % 2 || s.type == kSync)); // (an answer of version 4 has an even number)
       if (s.ok) { // said right after its end, not when its time is over
         CHECK(static_cast<double>(t + x.size()) - (1000 + (static_cast<double>(k) + (k % 3 - 1) * jitter / (m.slot_us * 1e-6)) * period + m.burst_s() * fs) < static_cast<double>(x.size()) + 0.1e-3 * fs);
         CHECK(std::abs(s.dbfs - 10 * std::log10(1 / (weak * weak) + 2 * noise * noise)) < 0.7f);
@@ -126,7 +129,7 @@ static void follow(int rate, float weak, double ppm, bool away, const char *phra
   }
   const auto st = f.status();
   sent = static_cast<int>(st.sent), read = static_cast<int>(st.read);
-  std::printf("%3d Hz, %.0f times weaker, %+.0f ppm%s: %d of %d read, quality %d %%, clock %+.1f ppm, locks %u\n", rate, static_cast<double>(weak), ppm, away ? ", away for 2.5 s" : "",
+  std::printf("version %d, %3d Hz, %.0f times weaker, %+.0f ppm%s: %d of %d read, quality %d %%, clock %+.1f ppm, locks %u\n", ota, rate, static_cast<double>(weak), ppm, away ? ", away for 2.5 s" : "",
               read, sent, st.quality, st.clock_ppm, st.locks);
   CHECK(st.locked && st.rate_hz == rate && st.tlm_ratio == 8 && st.switches == (rate == 333) && tlm > 0 && wrong == 0);
   CHECK(st.model == models.then);
@@ -170,11 +173,13 @@ static void neighbour(int rate) {
 }
 
 int main() {
-  const auto q = hop_sequence(uid_of_phrase("test phrase"));
+  for (const int ota : {3, 4}) {
+  const auto q = hop_sequence(uid_of_phrase("test phrase"), ota);
   for (int b = 0; b < kHopLength; b += kChannels) { // every channel once a block, the sync channel first
     uint64_t seen[2] = {0, 0};
     for (int i = 0; i < kChannels; i++) seen[q[static_cast<size_t>(b + i)] / 64] |= 1ull << q[static_cast<size_t>(b + i)] % 64;
-    CHECK(q[static_cast<size_t>(b)] == kSyncChannel && seen[0] == ~0ull && seen[1] == 0xFFFF);
+    CHECK(q[static_cast<size_t>(b)] == sync_channel(ota) && seen[0] == ~0ull && seen[1] == 0xFFFF);
+  }
   }
   std::vector<std::future<void>> all; // (four at a time: other tests may run meanwhile, and measure times)
   std::counting_semaphore<4> room(4);
@@ -189,6 +194,8 @@ int main() {
     for (const int model : {0, 5}) run([=] { follow(rate, 1, 0, false, "test phrase", 0, 8192, {model, model}); });
   run([] { follow(250, 1, 0, false, "test phrase", 0, 8192, {-1, 5}); }), run([] { follow(333, 1, 0, false, "test phrase", 0, 8192, {5, -1}); });
   run([] { follow(150, 1, 0, true, "other phrase", 0, 8192, {62, 5}); });
+  for (const int rate : {50, 100, 150, 250, 333, 500}) run([=] { follow(rate, 1, 0, false, rate % 100 ? "test phrase" : "other phrase", 0, 8192, {-1, 5}, 4); });
+  run([] { follow(250, 1, -20, true, "test phrase", 0, 8192, {}, 4); });
   for (const int rate : {250, 333, 500}) run([=] { neighbour(rate); });
   for (auto &f : all) f.get();
   return g_fail ? 1 : 0;

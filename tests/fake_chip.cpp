@@ -16,6 +16,10 @@
 // LOUD: so many dB more than usual, too much for the samples unless its gain is turned down. OTHER: in the slots without an answer somebody else, as loud as can be.
 // BURST: so many samples of somebody else at the beginning of each.
 // ANSWER_TURNS="A B": A answers, then B that do not come, and so on; each time it says one % less. WANDER: they come up to 0.04 ms earlier, each at another time. DEAF: at that answer slot it gets no samples.
+// VERSION=4: the radio and the receiver out there are ExpressLRS 4's. A packet whose checksum is not right for its slot is "stale" in both.
+// BOOST: (version 4) in the second half of each part of HEAR one packet in so many is a real receiver's answer; the sync packet that said so was not heard, nor
+// is any after it. Read as sticks it would say armed. BOOST_HEARD: all sync packets are heard, and say nothing of it: it is the receiver that has missed one.
+// GOES_TO: (version 4) what it says at any other rate is to go on at this one, with "hybrid" switches, as TRANSMIT does before it begins.
 // HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
 #include <bit>
@@ -46,6 +50,7 @@ std::thread g_cpu;
 bool g_used = false;
 std::atomic<bool> g_hold{false};
 int given(const char *name) { const char *v = std::getenv(name); return v ? std::atoi(v) : 0; }
+const int g_ota = given("VERSION") == 4 ? 4 : 3;
 constexpr uint32_t kCtl = 0x25000, kPkt = 0x23000, kHead = 0x32000, kMbox = 0x27800;
 double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void nap(double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); }
@@ -147,7 +152,7 @@ struct Flight {
   }
 } g_flight;
 
-void listen(uint32_t k, const studio::elrs::Mode &m) {
+void listen(uint32_t k, const studio::elrs::Mode &m, uint32_t n) { // n: the link's count
   using namespace studio::elrs;
   static double first = 0;
   static unsigned count = 0, slots = 0;
@@ -174,19 +179,28 @@ void listen(uint32_t k, const studio::elrs::Mode &m) {
     const bool full = m.bytes == kFullBytes, link = count++ % 2 || (!g_flight.all.empty() && !g_flight.busy());
     const uint8_t stats[4] = {static_cast<uint8_t>((4 - level) | 0x80), static_cast<uint8_t>(-level | (std::getenv("UNFIT") ? 0 : 0x80)), static_cast<uint8_t>(quality - static_cast<int>(no ? turn : 0)), static_cast<uint8_t>(4 * snr)};
     uint8_t b[kFullBytes] = {kTelemetry};
-    if (full)
+    if (g_ota == 4) { // (type 0: statistics, and a piece beside them; 1: a piece alone. The radio itself has nothing to say here: its bit stays 0)
+      b[0] = !link;
+      if (link)
+        std::copy(stats, stats + 4, b + (full ? 1 : 2));
+      const int number = g_flight.all.empty() ? 0 : g_flight.say(b + (full ? (link ? 5 : 1) : link ? 6 : 2), full ? (link ? 6 : 10) : link ? 1 : 5, full ? 31 : 127);
+      full ? void(b[0] = static_cast<uint8_t>(b[0] | number << 3)) : void(b[1] = static_cast<uint8_t>(number));
+    } else if (full)
       b[0] |= link ? 4 : 0, std::copy(stats, stats + 4, b + 1);
     else
       b[1] = link ? 1 : 2, std::copy(stats, stats + 4, b + 2);
-    if (!g_flight.all.empty() && full)
+    const uint16_t seed = static_cast<uint16_t>(seed16(uid, g_ota) ^ (g_ota == 4 ? n & 255 : 0));
+    if (g_ota == 4)
+      ;
+    else if (!g_flight.all.empty() && full)
       b[0] = static_cast<uint8_t>(b[0] | g_flight.say(b + (link ? 5 : 1), link ? 6 : 10, 31) << 3);
     else if (!g_flight.all.empty() && !link)
       b[1] = static_cast<uint8_t>(2 | g_flight.say(b + 2, 5, 63) << 2);
     if (full) {
-      const uint16_t c = crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3));
+      const uint16_t c = crc16(b, 11, seed);
       b[11] = static_cast<uint8_t>(c), b[12] = static_cast<uint8_t>(c >> 8);
     } else {
-      set_crc(b, link_seed(uid));
+      set_crc(b, seed);
     }
     std::vector<int> sy;
     symbols_from_bytes(b, m, sy), mirrored = !(uid[5] & 1), w = elrs_burst(m, sy, 5e6, mirrored ? -0.37e6 : 0.37e6, 0, 1, 0);
@@ -216,7 +230,7 @@ void send(uint32_t k) {
   const int rate = static_cast<int>(std::lround(163.2e6 / mem(kCtl + 4 * 3)));
   const Mode &m = *mode_for(rate);
   static std::map<int, Packer> packers; // (at the "Full" rates only its channel says which slot it is for)
-  Packer &pack = packers.try_emplace(rate, given("WANDER") ? "mirror" : "one", rate).first->second;
+  Packer &pack = packers.try_emplace(rate, given("WANDER") ? "mirror" : "one", rate, 0, g_ota).first->second;
   // Which number is the link's first? Its first sync packet says so, and everything after it has to fit
   static int link_rate = 0;
   static bool known = false;
@@ -230,7 +244,7 @@ void send(uint32_t k) {
     g_listened = true;
     if (!known)
       early.push_back(k);
-    return !known || (its(k) && static_cast<int>(mem(p) & 127) == pack.place(k)) ? listen(k, m) : stale(k);
+    return !known || (its(k) && static_cast<int>(mem(p) & 127) == pack.place(k)) ? listen(k, m, known ? k - first : 0) : stale(k); // (before that only number 0 can be one)
   }
   std::vector<int> sy;
   for (uint32_t i = 0; i < mem(kHead + 4); i++)
@@ -239,21 +253,32 @@ void send(uint32_t k) {
   int fixed = 0; // (none may have to be corrected: that would hide symbols that are missing)
   if (!bytes_from_symbols(sy.data(), m, b, &fixed) || fixed)
     return void(SAY("garbage %u\n", k));
-  if (packet_type(b) == kSync && b[3] >> 4 != (rate == 50 ? 9 : rate == 100 ? 8 : rate == 150 ? 7 : rate == 250 ? 6 : rate == 333 ? 5 : 4))
-    return void(SAY("sync %u to %d at %d\n", k, b[3] >> 4, rate));
+  // The rate it says, as version 3 numbers them; and the telemetry ratio
+  const int to = g_ota == 3 ? b[3] >> 4 : b[3] == 29 ? 4 : b[3] == 28 ? 5 : b[3] == 27 ? 6 : b[3] == 24 ? 7 : b[3] == 23 ? 8 : b[3] == 21 ? 9 : 0, code = b[g_ota == 3 ? 3 : 4] >> 1 & 7;
+  const Uid uid = uid_of_phrase(given("WANDER") ? "mirror" : "one");
+  const auto sealed = [&](uint32_t count) { // is its checksum right?
+    const uint16_t seed = static_cast<uint16_t>(seed16(uid, g_ota) ^ (g_ota == 4 && packet_type(b) != kSync ? count & 255 : 0));
+    return m.bytes == kFullBytes ? crc16(b, 11, seed) == (b[11] | b[12] << 8) : seed_of(b) == (seed & 0x3FFF);
+  };
+  if (packet_type(b) == kSync && !sealed(0))
+    return stale(k);
+  if (packet_type(b) == kSync && to != (rate == 50 ? 9 : rate == 100 ? 8 : rate == 150 ? 7 : rate == 250 ? 6 : rate == 333 ? 5 : 4))
+    return void(SAY("sync %u to %d at %d\n", k, to, rate));
   if (packet_type(b) == kSync && !known) {
     uint32_t n = static_cast<uint32_t>(b[1] * m.hop_every + b[2] % m.hop_every); // (in the first pass; the one there can have been missed)
     for (int pass = 0; pass < 8 && !known; pass++)
       known = b[2] == (n & 255), n += known ? 0 : static_cast<uint32_t>(m.hop_every * kHopLength);
     first = k - n, pack.begin(first);
-    ratio = b[3] >> 1 & 7 ? 256u >> (b[3] >> 1 & 7) : 0;
+    ratio = code ? 256u >> code : 0;
     for (const uint32_t e : early)
       if (!its(e))
         stale(e);
   }
   const uint32_t n = k - first;
   if (packet_type(b) == kSync)
-    return known && b[2] == (n & 255) ? void(SAY("sync %u ratio %d\n", k, b[3] >> 1 & 7)) : stale(k);
+    return known && b[2] == (n & 255) ? void(SAY("sync %u ratio %d\n", k, code)) : stale(k);
+  if (known && !sealed(n))
+    stale(k);
   g_flight.packets(m.bytes), g_flight.hears(b[m.bytes == kFullBytes ? 0 : 6] >> (m.bytes == kFullBytes ? 2 : 6) & 1);
   int s[4];
   sticks_of(b, s);
@@ -284,7 +309,7 @@ std::vector<int8_t> heard() {
   std::istringstream parts(std::getenv("HEAR") ? std::getenv("HEAR") : "");
   std::vector<int8_t> out;
   const Uid uid = uid_of_phrase("one");
-  const auto seq = hop_sequence(uid);
+  const auto seq = hop_sequence(uid, g_ota);
   int rate, channels, before = 0;
   double secs;
   char comma;
@@ -306,6 +331,8 @@ std::vector<int8_t> heard() {
     if (rate != before) // another link
       k = static_cast<unsigned>(m.hop_every) * 78, before = rate, out.resize(out.size() + 1000000);
     const bool mirrored = !(uid[5] & 1), full = m.bytes == kFullBytes;
+    const int to = given("GOES_TO") ? given("GOES_TO") : rate;
+    const unsigned hop = static_cast<unsigned>(m.hop_every), more = static_cast<unsigned>(given("BOOST")), from = more ? (k + static_cast<unsigned>(secs * rate / 2)) / hop * hop : ~0u;
     for (const unsigned end = k + static_cast<unsigned>(secs * rate); k < end; k++) {
       const unsigned index = k / static_cast<unsigned>(m.hop_every) % kHopLength;
       uint8_t b[kFullBytes] = {0};
@@ -319,22 +346,35 @@ std::vector<int8_t> heard() {
         for (size_t j = 0; j < 5; j++)
           b[at + j] = static_cast<uint8_t>(w >> (8 * j));
       };
-      if ((seq[index] == kSyncChannel || spam) && (k % static_cast<unsigned>(m.hop_every) == 1 || k % static_cast<unsigned>(m.hop_every) == 2)) { // (two, as a radio that hears nobody)
+      if ((seq[index] == sync_channel(g_ota) || spam) && (k % static_cast<unsigned>(m.hop_every) == 1 || k % static_cast<unsigned>(m.hop_every) == 2)) { // (two, as a radio that hears nobody)
         const uint8_t s[7] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>((rate == 500 ? 4 : rate == 333 ? 5 : rate == 250 ? 6 : rate == 50 ? 9 : 8) << 4 | code << 1 | (channels == 16 || !channels)), uid[3], uid[4], static_cast<uint8_t>(uid[5] ^ (model < 0 ? 0 : ~model & 63))};
         std::copy(s, s + 7, b), spam -= spam > 0;
+        if (g_ota == 4)
+          b[4] = static_cast<uint8_t>((s[3] & 15) | (to != rate)), b[3] = static_cast<uint8_t>(rate_number4(to));
       } else if (full) {
         const bool other = second && set != 8;
-        second = !second, b[0] = static_cast<uint8_t>((other ? 0x40 : 0) | (whose == 5 ? 0x80 : 0));
-        four(1, set == 16 && other ? 8 : 0, 1), four(6, set == 16 ? (other ? 12 : 4) : other ? 9 : 5, 1);
+        second ^= !(ratio && (k & 255) % static_cast<unsigned>(ratio) == 0), b[0] = static_cast<uint8_t>((other ? 0x40 : 0) | (whose == 5 ? 0x80 : 0));
+        four(1, set == 16 && other ? 8 : 0, 1), four(6, set == 16 ? (other ? 12 : 4) : (other ? 9 : 5) - (g_ota == 4), 1);
       } else {
         four(1, 0, 0), b[6] = static_cast<uint8_t>(k % 7 << 3 | (k % 7 || whose == 2 ? 0 : 5) | (whose == 5 ? 0x80 : 0)); // (AUX2 high, the others low)
       }
+      const bool lost = !std::getenv("BOOST_HEARD") && (k == from + 1 || (k > from && (b[0] & 3) == kSync));
+      if (more && k > from + 1 && (k & 255) % more == 0 && (b[0] & 3) != kSync) {
+        std::fill(b, b + kFullBytes, uint8_t{0xEE});
+        if (full)
+          b[0] = 0x80, b[1] = 61, b[2] = 72 | 128, b[3] = 99, b[4] = 28;
+        else
+          b[0] = 0, b[1] = 0, b[2] = 61, b[3] = 72 | 128, b[4] = 99, b[5] = 28;
+      }
+      const uint16_t seed = static_cast<uint16_t>(seed16(uid, g_ota) ^ (g_ota == 4 && (b[0] & 3) != kSync ? k & 255 : 0));
       if (full) {
-        const uint16_t c = crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3));
+        const uint16_t c = crc16(b, 11, seed);
         b[11] = static_cast<uint8_t>(c), b[12] = static_cast<uint8_t>(c >> 8);
       } else {
-        set_crc(b, link_seed(uid));
+        set_crc(b, seed);
       }
+      if (made.size() > 300) // (in version 4 the same comes back after 256 packets)
+        made.clear();
       auto &w = made[std::string(reinterpret_cast<char *>(b), kFullBytes) + std::to_string(rate)];
       if (w.empty()) {
         std::vector<int> sy;
@@ -346,6 +386,8 @@ std::vector<int8_t> heard() {
         g_free.push_back({at / 2, seq[index], &m});
         continue;
       }
+      if (lost)
+        continue;
       for (size_t i = 0; i < std::min(slot, w.size()); i++)
         out[at + 2 * i] = static_cast<int8_t>(std::lround(40 * w[i].real())), out[at + 2 * i + 1] = static_cast<int8_t>(std::lround((mirrored ? -40 : 40) * w[i].imag()));
     }
@@ -537,7 +579,7 @@ bool Cyw43Rx::answer_at(uint64_t sample, const Cyw43TxPacket &p) {
   _asked++;
   if (!_answers)
     return SAY("answer unasked\n"), true;
-  static const auto los = Packer("one").los();
+  static const auto los = Packer("one", 50, 0, g_ota).los();
   for (const Free &f : g_free) {
     const double us = (static_cast<double>(sample) - static_cast<double>(f.at)) / 5, burst = 1e6 * f.m->burst_s(), silence = f.m->slot_us - burst;
     if (std::abs(us) > f.m->slot_us / 2.0)

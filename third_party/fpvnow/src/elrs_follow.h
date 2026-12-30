@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// One ExpressLRS 3.x link, followed through its hops by a receiver that hears one channel at a time. It waits on the sync
+// One ExpressLRS link (3.x, or 4.x: the caller says which), followed through its hops by a receiver that hears one channel at a time. It waits on the sync
 // channel for a sync packet of the binding phrase, which says where in the hop order the link is; from then on it says when
 // to tune where, and reads the packet of every slot. No radio in here: samples in, hops out.
 //
@@ -22,8 +22,15 @@ namespace studio::elrs {
 constexpr int kChannels = 80, kSyncChannel = 41, kHopLength = 240; // channel k: 2400.4 + k MHz
 inline double channel_mhz(int k) { return 2400.4 + k; }
 using Uid = std::array<uint8_t, 6>;
-// The order in which the link with this UID uses the channels (ExpressLRS 3.x)
-std::array<uint8_t, kHopLength> hop_sequence(const Uid &uid);
+// ota: ExpressLRS's version, 3 or 4. In 4 the sync channel is another, the hop order's generator and the CRC's seed have the version in them, the CRC of every
+// packet but a sync packet takes in the link's packet counter, and a sync packet has other fields
+inline int sync_channel(int ota) { return ota == 4 ? 40 : kSyncChannel; } // (kSyncChannel: version 3's)
+// What the CRC of a sync packet begins with: all 16 bits, at the rates with 13 bytes; at the others the low 14
+inline uint16_t seed16(const Uid &u, int ota = 3) { return static_cast<uint16_t>((u[4] << 8 | u[5]) ^ (ota == 4 ? 4 << 8 : 3)); }
+// A rate's number in version 4's sync packets
+inline int rate_number4(int rate_hz) { return rate_hz == 500 ? 29 : rate_hz == 333 ? 28 : rate_hz == 250 ? 27 : rate_hz == 150 ? 24 : rate_hz == 100 ? 23 : 21; }
+// The order in which the link with this UID uses the channels
+std::array<uint8_t, kHopLength> hop_sequence(const Uid &uid, int ota = 3);
 
 class Follower {
 public:
@@ -37,6 +44,10 @@ public:
     uint8_t nonce = 0; // the link's packet counter
     bool telemetry = false; // the transmitter listens in this one
     bool ok = false;   // read, and it is this link's; the rest only then
+    // False: it can be the receiver's answer. In version 4 that has the type, the channel and the checksum of a packet with sticks, and the telemetry ratio does not tell
+    // them apart for certain: a new one is said in a single sync packet, which we or the receiver can miss. But an answer always has an even number, and the number
+    // is in the checksum: what has an odd one is the radio's. So are sync packets
+    bool sure = true;
     int type = 0;      // kSticks ..
     uint8_t bytes[kBytes] = {0};
     uint8_t full[kFullBytes] = {0}; // as it was sent, at an 8-channel rate (100 and 333 Hz): it has more channels than bytes can say
@@ -58,13 +69,13 @@ public:
     int switches = 0;        // the last sync packet's switch mode: 0 "wide" (at 100 and 333 Hz 8 or 12 channels), 1 "hybrid" (16 channels)
   };
   // fs: 5e6 (what Demod and Scanner take). off_hz: where a channel's centre is in the samples while tuned to it.
-  Follower(const Uid &uid, double fs, double off_hz);
+  Follower(const Uid &uid, double fs, double off_hz, int ota = 3);
   ~Follower();
   Follower(const Follower &) = delete;
   Follower &operator=(const Follower &) = delete;
-  // Begin on kSyncChannel. Contiguous samples, in order. The slots that ended in them are added to slots, and to hops where to be
+  // Begin on sync_channel(ota). Contiguous samples, in order. The slots that ended in them are added to slots, and to hops where to be
   // next: in order, some 0.3 s ahead, never twice; a time already past means at once. After kLostS without a packet the link
-  // is lost: one hop (at 0) back to kSyncChannel. Hops given before it and not yet done are then void.
+  // is lost: one hop (at 0) back to it. Hops given before it and not yet done are then void.
   void feed(const std::complex<float> *x, size_t n, std::vector<Slot> &slots, std::vector<Hop> &hops);
   Status status() const;
 

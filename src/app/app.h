@@ -20,6 +20,7 @@ namespace app {
 struct Settings { // ~/.config/elrs-pocket/settings, for its owner's eyes only: the phrase is in it
   std::string phrase, source = "keys";
   int uart_baud = 420000, stages = 2, rate = 50; // rate: packets a second, to send
+  int version = 3; // ExpressLRS's, 3 or 4, on both pages: the two do not hear each other
   bool top = false; // the UART on the top connector as well. That puts 5 V on a pin of it: only after E E, and not without uart
   bool uart = true, sound = true, answers = true; // answers: the receiver's, while sending (telemetry)
   bool answer = false; // while receiving: answer the radio, as a real receiver does. That is sending

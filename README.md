@@ -8,7 +8,7 @@ The M5Stack Cardputer Zero as an **ExpressLRS receiver and transmitter**, by its
 - On both pages the channels go out on **two serial ports at once**: the right USB-C port, where a computer sees a serial port, and the UART on
   the Grove port. (When sticks come in by one of them, they go out by the other only.)
 
-It needs nothing but the board: no wsdr-pocket, no waybeam-sdr. ExpressLRS 3.x, 2.4 GHz: it sends and receives at **50, 100, 150, 250,
+It needs nothing but the board: no wsdr-pocket, no waybeam-sdr. ExpressLRS **3.x or 4.x** (key X), 2.4 GHz: it sends and receives at **50, 100, 150, 250,
 333 and 500 Hz**. (100 and 333 are its "Full" rates: 8 channels with 10 bits and AUX1 in every packet.)
 
 **It is a bench tool.** The transmitter is weak (estimated: -18 dBm at 2/8, -6 dBm at 8/8), and was tried with one receiver in one
@@ -24,6 +24,7 @@ The board has no Wi-Fi while the app runs; it comes back some 5 s after. The fir
 | P | another phrase |
 | U, B | the UART on or off; its baud rate (420000, 400000, 115200, 921600) |
 | E E | the UART on the top connector as well. **This puts 5 V on that connector's pin 6.** Off at first, and kept until E, once, or U switches it off |
+| X | ExpressLRS 3.x or 4.x, for both pages: the two do not hear each other. 3.x at first |
 | M | sounds on or off, while it sends too |
 | Esc Esc | leave |
 | A | RECEIVE, when the radio's Model Match is on: accept this model's sticks, or no more |
@@ -57,6 +58,20 @@ With it on, the radio says which model its sticks are for, and a receiver that i
 - **TRANSMIT** sends as with Model Match off. A receiver that has been set to a model hears that, and hands nothing on: "heard OTHER MODEL". Switch Model Match off in the
   radio's ExpressLRS menu while that receiver is connected to it: this takes the number out of the receiver.
 
+## ExpressLRS 4.x
+
+The same rates on the same radio signal; the packets are others: another sync channel and hop order, the packet's number in its checksum, other sync packets and telemetry.
+
+- **"Armed" is a bit of its own.** TRANSMIT sets it by AUX1, as a radio does that has no other arming switch set. At 100 and 333 Hz AUX1 goes as a channel as well.
+- RECEIVE hands AUX1 on as the packets have it, and "armed" on channel 14, as a real receiver does. A radio can take it from another switch: the page and the sounds go by AUX1 alone.
+- AUX2 to AUX8 have 64 steps with "wide" switches.
+- **RECEIVE takes the sticks from every other packet.** A receiver's answer looks the same as a packet with sticks, and what tells them apart, the telemetry ratio, is said so seldom that it can
+  be missed. But an answer always has an even number, which is in its checksum: what has an odd one is the radio's. So 250 Hz gives new sticks 125 times a second, and AUX1 on or off counts
+  after two of these: up to three packets later.
+- **RECEIVE reads 8 channels only at 100 and 333 Hz.** With 12 or 16 every packet has one half of them, AUX1 or the sticks in one half only, and those could stay away for a while. It says so, and stops: with 16 at once, with 12
+  as soon as the other half comes (when telemetry is off that can take some 10 s, and channels 9 to 12 are low until then).
+- When the radio's switch mode is changed while it sends, AUX2 and up can be wrong until its next sync packet, as in a real receiver.
+
 ## Sounds
 
 As with a radio in the hands, by the board's own speaker (its volume: the board's settings). The words are EdgeTX's own.
@@ -84,7 +99,7 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 - What the radio sends to its receiver (a setting from its menu, say) is confirmed, and nothing is done with it. Unconfirmed, the radio would repeat it in every second packet.
 - What a flight controller says at one of the serial ports (battery, GPS, flight mode) goes to the radio, some seconds old at the usual telemetry ratios.
 - It answers only in the slots the radio leaves free ("250 Hz, 1:64" on the page; "never": telemetry is off in the radio), only while it hears it, and never for a model that has not
-  been accepted. ExpressLRS 3.x only.
+  been accepted.
 - For an answer the chip stops listening for its length and some 0.6 ms more. The packets before and after it are not lost by that.
 - It stops by itself when the chip is too hot, until it has cooled down, and for good when its program finds that a packet did not end as it should; the chip's own watchdog is behind that.
 
@@ -183,13 +198,15 @@ CRSF, 8N1, both directions, the same on both.
 | TRANSMIT with a phrase whose chirps are mirrored (every second one), to a real ExpressLRS receiver, 20 s each at 50, 250 and 500 Hz (2026-12-29) | 60 of 60 jumps of a stick, quality 100 % |
 | Its answers at 500 Hz, one in 8 packets, a minute each | in the same room 3654 of 3745; 90 of the 91 others were missed by a fault that is mended since, and are read from their recordings now. In another room, the receiver at the limit of what it hears (-82 to -116 dBm): 3553 of 3751 |
 | RECEIVE going through the motions of an answer, transmitter off, on the board, up to 125 a second | all at their time; it does not hear from 0.35 ms before to 0.15 ms after one (0.25 when it looks at the temperature) |
+| RECEIVE from a real radio on 3.x, AUX1 on and off by hand, some 5 s each time (2026-12-30; the build with 4.x in it, listening only) | 50 Hz: 6 times, 250 Hz: 10, 500 Hz: 7. Each "on" had its "off", none came by itself, and none is missing by the even time between them (4.1 to 5.6 s); they were not counted at the radio. Looked at in the program, not at a serial port. That a damaged packet neither arms nor disarms is only shown in `link_test`: none can be made to come |
 | RECEIVE answering a real radio (2026-12-30; 1:4, and 1:2 for some 5 s after it connects; lowest power) | it shows signal strength and link quality at all six rates. 500 Hz, ten minutes: 223872 of 223995 packets read, 75551 answers, 9 left out, the chip at 50 °C at most. 333, 250 and 100 Hz, some 30 s each: 3 or 4 packets missed; 50 Hz, 25 s: 5. 150 Hz was only tried for 8 s, nearly all of it at 1:2: 25 missed, all in the first second |
 | The same, with a made flight controller on a pseudo terminal in place of the USB port, and changes in the radio's menu | battery, GPS and flight mode show up on the radio; at 500 Hz another telemetry ratio, "Send VTx" and another model, and back: the connection came back each time |
 | UART on the top connector to a computer (FT232R adapter; 2026-12-30), transmitter off | without the connector's 5 V nothing comes through, either way. With it, 200 of 200 lines each way at 115200, 400000, 420000 and 921600 baud. TRANSMIT at 50, 250 and 500 Hz with 250 CRSF frames a second from there: all sticks looked at were right, the timing frames came back whole; when the computer fell silent it stopped sending. The 5 V go off at the end, also when the radio program is killed |
-| The whole way round on one computer (2026-12-30): 400 CRSF frames a second into the UART on the top connector, over the air at 1/8 power, disarmed, and out of a real receiver's USB port in the same room; some 7 s at each of the six rates | 264 of 264 jumps of a stick and 48 of 48 of AUX2, no wrong frame in 10843, quality 99 to 100 %. Delay (medians, a source that does not follow the timing frames), 50 to 500 Hz: 28, 17, 13, 7.7, 6.4 and 4.9 ms. Battery frames given to the receiver came back at the UART in 0.4 to 2.4 s. When the computer fell silent the receiver's channels stopped 0.5 s later |
+| The whole way round on one computer (2026-12-30): 400 CRSF frames a second into the UART on the top connector, over the air at 1/8 power, disarmed, to a real receiver (RadioMaster XR2) in the same room, and back by a small board that passes its serial port on over USB (in the delays, too); some 7 s at each of the six rates | 264 of 264 jumps of a stick and 48 of 48 of AUX2, no wrong frame in 10843, quality 99 to 100 %. Delay (medians, a source that does not follow the timing frames), 50 to 500 Hz: 28, 17, 13, 7.7, 6.4 and 4.9 ms. Battery frames given to the receiver came back at the UART in 0.4 to 2.4 s. When the computer fell silent the receiver's channels stopped 0.5 s later |
+| **ExpressLRS 4.1.0**, TRANSMIT to a real receiver (RadioMaster XR2, official build) in the same room, 1/8 power, disarmed (2026-12-30); some 7 s at each of the six rates. The sticks came to the board over the network | 261 of 261 jumps of a stick and 48 of 48 of AUX2, no wrong frame in 10818. Quality 94 to 100 %, but for one moment with 58 % at 50 Hz. Delay (medians, with the network in it), 50 to 500 Hz: 24, 16, 15, 8.7, 6.7 and 5.3 ms. Battery frames given to the receiver came back in 0.4 to 1.3 s, 24 of 24. Armed and disarmed 20 times each at 50, 250 and 500 Hz with nothing at the receiver, three times by stopping while armed: 120 of 120 came, after 27, 10 and 6 ms, and none by itself in 11758 frames. RECEIVE on 4.x: made signals only |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
-**Not tried yet:** RECEIVE's answers at more than the lowest power, over a distance, for longer than ten minutes, or with a real flight controller; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio with 12 or 16 channels; sticks from a real computer over USB; the UART with a flight controller or a
+**Not tried yet:** 4.x from a real radio (RECEIVE); RECEIVE's answers at more than the lowest power, over a distance, for longer than ten minutes, or with a real flight controller; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio with 12 or 16 channels; sticks from a real computer over USB; the UART with a flight controller or a
 radio; timing frames with a real EdgeTX radio; range, long runs.
 
 ## Building
