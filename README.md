@@ -208,6 +208,7 @@ CRSF, 8N1, both directions, the same on both.
 | UART on the top connector to a computer (FT232R adapter; 2026-12-30), transmitter off | without the connector's 5 V nothing comes through, either way. With it, 200 of 200 lines each way at 115200, 400000, 420000 and 921600 baud. TRANSMIT at 50, 250 and 500 Hz with 250 CRSF frames a second from there: all sticks looked at were right, the timing frames came back whole; when the computer fell silent it stopped sending. The 5 V go off at the end, also when the radio program is killed |
 | The whole way round on one computer (2026-12-30): 400 CRSF frames a second into the UART on the top connector, over the air at 1/8 power, disarmed, to a real receiver (RadioMaster XR2) in the same room, and back by a small board that passes its serial port on over USB (in the delays, too); some 7 s at each of the six rates | 264 of 264 jumps of a stick and 48 of 48 of AUX2, no wrong frame in 10843, quality 99 to 100 %. Delay (medians, a source that does not follow the timing frames), 50 to 500 Hz: 28, 17, 13, 7.7, 6.4 and 4.9 ms. Battery frames given to the receiver came back at the UART in 0.4 to 2.4 s. When the computer fell silent the receiver's channels stopped 0.5 s later |
 | **ExpressLRS 4.1.0**, TRANSMIT to a real receiver (RadioMaster XR2, official build) in the same room, 1/8 power, disarmed (2026-12-30); some 7 s at each of the six rates. The sticks came to the board over the network | 261 of 261 jumps of a stick and 48 of 48 of AUX2, no wrong frame in 10818. Quality 94 to 100 %, but for one moment with 58 % at 50 Hz. Delay (medians, with the network in it), 50 to 500 Hz: 24, 16, 15, 8.7, 6.7 and 5.3 ms. Battery frames given to the receiver came back in 0.4 to 1.3 s, 24 of 24. Armed and disarmed 20 times each at 50, 250 and 500 Hz with nothing at the receiver, three times by stopping while armed: 120 of 120 came, after 27, 10 and 6 ms, and none by itself in 11758 frames. RECEIVE on 4.x: made signals only |
+| The Wi-Fi chip without a driver of ours (2026-12-30), on the board, transmitter off, beside the driver used before | 150 MB of samples in 15 s without a gap, the longest pause between two reads 1.2 ms. RECEIVE searches after 2.0 s (driver: 4.0), and the Wi-Fi is back 1.2 s after the end (3.2). 500 Hz, 11 s: 5697 of 5783 slots filled, 5590 with the newest sticks (5704 of 5837, 5567). **CPU:** `elrs-radio` takes 88 % of one of the four cores while receiving (51 %), 24 % while sending (30 %). Taking the chip from the Wi-Fi driver takes 1.5 s, now and then 4.2: why is not known. Not over the air yet |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
 **Not tried yet:** 4.x from a real radio (RECEIVE); RECEIVE's answers at more than the lowest power, over a distance, for longer than ten minutes, or with a real flight controller; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio with 12 or 16 channels; sticks from a real computer over USB; the UART with a flight controller or a
@@ -223,12 +224,12 @@ For the board, cross-built (an arm64 compiler, and a sysroot or multiarch with f
 
 ```sh
 cmake -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=your-arm64.cmake && cmake --build build-arm64 -j
-ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- chip/driver/build.sh KDIR linux/drivers/net/wireless/broadcom/brcm80211
 packaging/package.sh build-arm64 out && rsync -a --delete out/ pi@BOARD:elrs-pocket/ && ssh pi@BOARD sudo elrs-pocket/install.sh
 ```
 
-The driver has to be built for exactly the kernel that runs, and again after each kernel update; the installer refuses another one's. More about it, and
-how the chip is made to do this: [waybeam-sdr's cypress/](https://github.com/snokvist/waybeam-sdr/tree/main/cypress).
+Nothing in it is made for one kernel: the Wi-Fi's SD controller is given to `elrs-radio` by the kernel's own `uio_pdrv_genirq`, and `chip/cyw43_host.cpp` drives it, and
+loads the Wi-Fi firmware that is installed. (It was tried with 6.18.39+rpt-rpi-v8 only.) That takes more of the CPU than a driver in the kernel did: see below. How the chip
+is made to do this: [waybeam-sdr's cypress/](https://github.com/snokvist/waybeam-sdr/tree/main/cypress), which still has that driver.
 
 ## How it is made
 
