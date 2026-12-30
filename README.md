@@ -139,8 +139,8 @@ It hands on what it gets as soon as it can, as an ExpressLRS module and receiver
 - **A new rate:** a receiver stays at the rate it had last, and the one tried here did not look for others within 45 s. So before it sends, the app tells it
   on all the others where to go (0.5 s). The link then begins on the channel where receivers wait: most are there 0.1 s later, some after one more round of the channels (1 to 3 s). When the rate was changed it first waits until the receiver has given up the old link (4 s).
 
-**RECEIVE:** 1.9 ms from a packet's end to the serial port at 50 Hz, 1.4 at 250 (made packets, on the board). At 50, 150, 250 and 500 Hz a change of AUX1, on or off, takes
-one more packet with sticks that gets through (on a weak link that can take a while: some 0.2 s at 50 Hz with nine of ten lost): a damaged one can pass its short checksum by chance, and one alone neither arms nor disarms.
+**RECEIVE:** 1.9 ms from a packet's end to the serial port at 50 Hz, 1.4 at 250 (made packets, on the board). A change of AUX1, on or off, takes
+one more packet with sticks that gets through (on a weak link that can take a while: some 0.2 s at 50 Hz with nine of ten lost): a damaged one can pass its short checksum by chance, and one alone neither arms nor disarms. (With 4.x at 100 and 333 Hz that is "armed", and AUX1 when it moves by more than a quarter of its way.)
 
 What is between a serial port and the air has realtime priority. With all four CPUs counting, or with four programs
 reading files, 99 % of the packets had the newest sticks (250 and 500 Hz); none was missed.
@@ -206,7 +206,7 @@ CRSF, 8N1, both directions, the same on both.
 | **ExpressLRS 4.1.0**, TRANSMIT to a real receiver (RadioMaster XR2, official build) in the same room, 1/8 power, disarmed (2026-12-30); some 7 s at each of the six rates. The sticks came to the board over the network | 261 of 261 jumps of a stick and 48 of 48 of AUX2, no wrong frame in 10818. Quality 94 to 100 %, but for one moment with 58 % at 50 Hz. Delay (medians, with the network in it), 50 to 500 Hz: 24, 16, 15, 8.7, 6.7 and 5.3 ms. Battery frames given to the receiver came back in 0.4 to 1.3 s, 24 of 24. Armed and disarmed 20 times each at 50, 250 and 500 Hz with nothing at the receiver, three times by stopping while armed: 120 of 120 came, after 27, 10 and 6 ms, and none by itself in 11758 frames. RECEIVE on 4.x: made signals only |
 | `ctest` | the decoder on made signals, a receiver that answers, the whole receiver on made signals, packets, ports, keys; and what must never be sent (armed after a silence, right after a start or after "disarmed" while the board is held up; old packets, damaged tones, anything after a stop), on a chip that is only memory |
 
-**Not tried yet:** 4.x from a real radio (RECEIVE); RECEIVE's answers at more than the lowest power, over a distance, for longer than ten minutes, or with a real flight controller; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio with 12 or 16 channels; sticks from a real computer over USB; the UART with a flight controller or a
+**Not tried yet:** 4.x from a real radio (RECEIVE); AUX1 from a real radio at 100 and 333 Hz since a change there takes two packets; RECEIVE's answers at more than the lowest power, over a distance, for longer than ten minutes, or with a real flight controller; TRANSMIT to a real receiver that is set to a model; RECEIVE from a radio with 12 or 16 channels; sticks from a real computer over USB; the UART with a flight controller or a
 radio; timing frames with a real EdgeTX radio; range, long runs.
 
 ## Building

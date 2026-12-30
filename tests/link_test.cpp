@@ -163,23 +163,29 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
   crsf::Channels in, out;
   uint8_t b[kFullBytes], as8[kBytes];
   Packer::Packet p;
-  int held = 0;
+  int held = 0, turns = 0;
   for (unsigned k = 0; k < 500; k++) {
     for (auto &v : in)
       v = static_cast<uint16_t>(rng() % 2048);
+    in[4] = static_cast<uint16_t>(k / 10 % 2 ? 1500 : 500); // (it changes seldom: each time takes a packet more)
     pack.packet(k, in, b, p);
     CHECK(from_full(b, as8) == link_seed(uid) && crc16(b, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)) == (b[11] | b[12] << 8));
     if (packet_type(b) != kSticks)
       continue;
+    const bool turned = held >= 7 && (out[4] == crsf::kHigh) != (in[4] > crsf::kMid);
     if (!un.full(b, false, out)) { // (some are waited for: it could be a link with 12)
-      held++;
+      CHECK(turned || held < 7);
+      held += !turned, turns += turned;
+      if (turned)
+        CHECK(un.full(b, false, out)); // (the same again: it counts)
       continue;
     }
+    CHECK(!turned);
     CHECK(out[12] == crsf::kMid && (out[4] == crsf::kHigh) == (in[4] > crsf::kMid));
     for (const size_t i : {0, 1, 2, 3, 5, 6, 7, 8})
       CHECK(out[i] == (in[i] & ~1));
   }
-  CHECK(held == 7);
+  CHECK(held == 7 && turns == 49);
   // As other transmitters send it: channel n has the value v[n]. AUX1 is low, AUX2 high: one taken for the other says armed
   crsf::Channels v = {600, 700, 180, 800, 190, 1800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1750};
   const auto sent = [&](int channels, bool second) {
@@ -271,7 +277,7 @@ static void test_full() { // packets of 13 bytes, there and back; and what other
     un.full(sent(16, i & 1), true, out);
   CHECK(out[4] == crsf::kHigh);
   v[4] = 190;
-  CHECK(un.full(sent(16, true), true, out) && out[4] == crsf::kLow);
+  CHECK(!un.full(sent(16, true), true, out) && un.full(sent(16, false), true, out) && out[4] == crsf::kLow); // (two of them, whichever)
   // The other way round: armed stays armed when the radio goes from 16 to 8 or 12, wherever AUX2 is
   for (const int to : {8, 12})
     for (const uint16_t aux2 : {190, 992, 1800}) {
@@ -410,6 +416,88 @@ static void test_arming() { // one damaged packet that passes its CRC by chance 
   }
 }
 
+static void test_arming_full() { // the same at 100 and 333 Hz: 8, 12 and 16 channels, and version 4 with "armed" and AUX1 each by itself
+  for (const int ota : {3, 4})
+    for (const int n : {8, 12, 16}) {
+      if (ota == 4 && n > 8)
+        continue;
+      Unpacker un(ota);
+      crsf::Channels out;
+      int turn = 0;
+      // One packet: the sticks, and in version 4 the rest too, all of one value; AUX1 by itself
+      const auto give = [&](bool armed, int stick = 512, int aux1 = -1) {
+        const bool second = n > 8 && turn++ & 1;
+        const auto four = [](uint8_t *at, uint64_t first, uint64_t v) {
+          for (uint64_t j = 0, w = first | v << 10 | v << 20 | v << 30; j < 5; j++)
+            at[j] = static_cast<uint8_t>(w >> (8 * j));
+        };
+        uint8_t b[kFullBytes] = {0};
+        const auto v = static_cast<uint64_t>(stick), a = static_cast<uint64_t>(aux1 >= 0 ? aux1 : armed ? 896 : 95);
+        b[0] = static_cast<uint8_t>(armed << 7 | second << 6);
+        four(b + 1, v, v), four(b + 6, ota == 4 || (n == 16 && !second) ? a : v, v);
+        return un.full(b, n == 16, out);
+      };
+      const auto run = [&](const char *in) {
+        std::string s;
+        for (; *in; in++)
+          s += !give(*in == 'A') ? '-' : out[4] >= crsf::kMid ? 'A' : 'd';
+        return s;
+      };
+      const auto begin = [&](bool armed = false) {
+        un.forget(), un.sync(n == 16), turn = 0;
+        int late = 0;
+        while (!give(armed))
+          late++;
+        for (int i = 0; i < 16; i++)
+          give(armed);
+        return late;
+      };
+      CHECK(begin(true) == begin() && begin() == (n == 8 ? 7 : 3)); // (a link that comes up armed is there as soon as another)
+      for (const auto &[in, want] : std::vector<std::pair<const char *, std::string>>{{"ddAdd", "dd-dd"}, {"ddAAAdd", "dd-AA-d"}, {"dAdAdAd", "d-d-d-d"}, {"ddAAdAA", "dd-A-AA"}}) {
+        begin();
+        CHECK(run(in) == want);
+      }
+      begin(true);
+      CHECK(run("AAAdAAA") == "AAA-AAA");
+      CHECK(run("AAdddAA") == "AA-dd-A");
+      for (const bool armed : {false, true})
+        for (int bad = 0; bad < 4; bad++) { // nothing of the one that is dropped is there after that: no stick, no switch
+          begin(armed);
+          const crsf::Channels was = out;
+          for (int i = 0; i < bad; i++)
+            give(armed);
+          CHECK(!give(!armed, armed ? 0 : 1000));
+          for (int i = 0; i < 6; i++)
+            CHECK(give(armed) && out == was);
+        }
+      begin();
+      CHECK(!give(true));
+      un.forget(), un.sync(n == 16); // held, and forgotten with its link
+      for (int i = 0; i < 9; i++)
+        give(false);
+      CHECK(run("Ad") == "-d");
+      if (ota == 3)
+        continue;
+      begin(); // AUX1 alone, "armed" says nothing: and the other way round
+      const crsf::Channels calm = out;
+      CHECK(!give(false, 512, 900) && give(false) && out == calm);
+      CHECK(!give(true, 512, 95) && give(false) && out == calm);
+      CHECK(!give(false, 512, 900) && give(false, 512, 900) && out[4] == 1800 && out[13] == crsf::kLow);
+      begin();
+      CHECK(!give(true, 512, 95) && give(true, 512, 95) && out[4] == 190 && out[13] == crsf::kHigh);
+      begin();
+      CHECK(!give(false, 512, 900) && !give(true, 512, 95) && !give(false, 512, 500) && give(false) && out == calm); // damaged ones that do not agree
+      begin(); // a knob on AUX1 goes on in small steps
+      for (int a = 95; a < 900; a += 100)
+        CHECK(give(false, 512, a) && out[4] == 2 * a);
+      begin(), un.sync(true); // more than 8 channels, for the first packet or for good: nothing, and nothing of it stays
+      uint8_t b[kFullBytes] = {0xC0};
+      CHECK(!un.full(b, false, out) && give(false) && out == calm);
+      b[0] = 0x80, un.sync(true), un.sync(true);
+      CHECK(!un.full(b, true, out) && !un.full(b, true, out) && give(false) && out == calm);
+    }
+}
+
 static void test_version4() { // packets as ExpressLRS 4.1.0's own code makes them, with the phrase "cardputer bench a"
   const Uid uid = uid_of_phrase("cardputer bench a");
   const auto q = hop_sequence(uid, 4);
@@ -451,7 +539,7 @@ static void test_version4() { // packets as ExpressLRS 4.1.0's own code makes th
   { // armed by another switch than AUX1: that is one thing, and AUX1 is another
     uint8_t b[kFullBytes];
     std::copy(eight, eight + kFullBytes, b), b[0] &= 0x7f;
-    CHECK(un.full(b, false, out) && out[4] == 1792 && out[13] == crsf::kLow);
+    CHECK(!un.full(b, false, out) && un.full(b, false, out) && out[4] == 1792 && out[13] == crsf::kLow); // (it was armed before: two)
   }
   // Sync packets, ours the same to the last bit: 250 Hz with 1:64, 333 with 1:64. And how it hears us
   const uint8_t sync250[] = {0xf6, 0x00, 0x01, 0x1b, 0x05, 0x40, 0x9f, 0x43}, sync333[] = {0x02, 0x00, 0x01, 0x1c, 0x04, 0x40, 0x9f, 0x00, 0x00, 0x00, 0x00, 0x3a, 0xf7};
@@ -1351,7 +1439,7 @@ static void test_heard() {
 
 int main() {
   std::signal(SIGPIPE, SIG_IGN); // (as the app has it)
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_arming(), test_arming_ratio(), test_version4(), test_anew(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_arming(), test_arming_ratio(), test_arming_full(), test_version4(), test_anew(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }
