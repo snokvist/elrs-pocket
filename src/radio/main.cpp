@@ -375,7 +375,8 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   int from = -1, told_model = -2; // whose packets unpack has had; what has been said
   int old = 0; // so many packets may still be the last model's: a radio says the new one in three sync packets at once, before its sticks have changed
   Follower::Slot last;
-  int halves = 0; // packets of more than 8 channels, in version 4 (one or two can be damaged ones)
+  int halves = 0; // packets of more than 8 channels since the last sync packet, in version 4 (one or two can be damaged ones)
+  bool more = false; // .. and there were three
   while (on(Doing::Rx, turn)) {
     const auto b = reader.next();
     commands.check();
@@ -404,11 +405,11 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
         continue;
       }
       if (s.type == kSync)
-        unpack.sync(st.switches);
+        unpack.sync(st.switches), halves = 0;
       crsf::Channels ch;
       const bool full = mode_for(st.rate_hz)->bytes == kFullBytes; // (its bytes are not all in s.bytes, nor is what kind it is)
       if (ota == 4 && full && packet_type(s.full) == kSticks && s.full[0] & 0x40) {
-        halves++;
+        more = more || ++halves > 2;
         continue;
       }
       if (full ? packet_type(s.full) != kSticks || !unpack.full(s.full, st.switches, ch) : s.type != kSticks || !unpack.packet(s.bytes, s.nonce, st.tlm_ratio, seed, ch, st.switches))
@@ -428,7 +429,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
     }
     // (More than 8 channels come in two halves by turns, of 12 AUX1 is in the one only. In version 4 only every other packet is sure, and those can have the same half
     // for seconds. That there are 16 a sync packet says; 12, only the packets of the other half)
-    if (ota == 4 && st.locked && wanted(st.model) && ((st.switches && mode_for(st.rate_hz)->bytes == kFullBytes) || halves > 2)) {
+    if (ota == 4 && on(Doing::Rx, turn) && st.locked && wanted(st.model) && ((st.switches && mode_for(st.rate_hz)->bytes == kFullBytes) || more)) {
       give_up(turn), std::puts("error the radio sends more than 8 channels. With ExpressLRS 4.x they are not read: set its switch mode to 8 channels");
       break;
     }

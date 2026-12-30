@@ -68,7 +68,7 @@ static void follow(int rate, float weak, double ppm, bool away, const char *phra
           model = static_cast<double>(t) < 2.5 * fs ? models.first : models.then;
           const uint8_t s[kBytes] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(nonce), static_cast<uint8_t>(5 << 1 | (rate == 333)), uid[3], uid[4], static_cast<uint8_t>(uid[5] ^ (model < 0 ? 0 : ~model & 63)), 0};
           std::copy(s, s + kBytes, b), b[7] = 0;
-          if (ota == 4) b[4] = s[3], b[3] = 27; // (the rate's number: nobody asks for it)
+          if (ota == 4) b[4] = s[3], b[3] = static_cast<uint8_t>(rate_number4(rate));
           if (!full) set_crc(b, seed);
         } else {
           stick = static_cast<int>(rng() % 1024);

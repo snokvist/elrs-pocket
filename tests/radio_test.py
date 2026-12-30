@@ -247,6 +247,7 @@ def hears(name, hear, secs, want, **env):
         least = least * 0.45 if V4 else least  # (every other packet counts)
         n = sum(all(b is None or abs(a - b) < 9 for a, b in zip(c[4:], aux)) for c in out)
         r.check(n >= least, f"{n} frames of {len(out)} with {aux}; others: {[c[4:] for c in out][:: max(1, len(out) // 5)]}")
+    r.check(not r.lines("error"), f"it says {r.lines('error')}")
     odd = sum(not any(all(b is None or abs(a - b) < 9 for a, b in zip(c[4:], aux)) for aux, _ in want) for c in out)
     r.check(odd <= len(want) - 1, f"{odd} frames as none of them")
     r.end()
@@ -486,7 +487,7 @@ def flight(rate, ratio, yes, no, **more):
 
 def flight_again(rate):
     # stopped and begun again in the middle of it: both sides go on where they were
-    r = Radio(f"flight data over three starts, {rate} Hz", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="16", FLIGHT=",".join(f.hex() for f in FLIGHT))
+    r = Radio(f"flight data over three starts, {rate} Hz", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="32" if V4 and rate == 500 else "16", FLIGHT=",".join(f.hex() for f in FLIGHT))
     r.say(f"rate {rate}")
     for secs in (1.8, 1.9, 6.5):
         r.say("mode tx")
@@ -596,12 +597,12 @@ def quick_arm(rate, ms, silence):
     begun = lambda: r.lines("air") or any("ratio" in l for _, l in r.lines("sync")) # (the link's first packet: not what it says on the other rates before)
     while not silence and not begun() and r.now() < t + 4:
         os.write(r.usb, SAFE), time.sleep(0.001)
-    t = r.now()
     if silence:
+        t = r.now()
         os.write(r.usb, SAFE)
     time.sleep(ms * 1e-3 + (1.5 / rate if silence else 0)) # (one look at the low AUX1 it must have had)
     r.feed(ARMED, 0.6)
-    air = r.air(t)
+    air = r.air(t) # (from the very first packet on, however late this one has seen it)
     a = [x for _, x in air]
     r.check(a and a[0] == 0 and a[-1] == 1, f"AUX1 on the air: {a[:12]} .. {a[-3:]}")
     armed = [at for at, x in air if x]
@@ -789,6 +790,7 @@ tests += [lambda a=a: hears(*a) for a in EIGHT((
 # A real receiver's answers where RECEIVE does not expect them: never sticks, never armed; and the sticks go on
 LOST = lambda l: l[:10] + [None, None]  # (some packets do not come: the quality, channel 15, goes down)
 if V4:
+    tests += [lambda: hears("told at 100 Hz to go on at 50", "100 8 2, 50 0 6", 11, [(L8, 0), (HYBRID, 110)], GOES_TO="50")]
     tests += [lambda a=a: too_many(*a) for a in ((12, 333), (16, 333), (12, 100), (16, 100))] + [lambda a=a, n=n, m=m: hears(f"{a[0]}, and 1 in {n} is a real receiver's{', that missed it' if m else ''}", *a[1:], RATIO="64", BOOST=str(n), **m) for m in ({}, {"BOOST_HEARD": "1"}) for n in (2, 4) for a in (
         ("hears 8 channels", "333 8 5", 6.5, [(LOST(L8), 1200)]), ("hears 100 Hz", "100 8 8", 9.5, [(LOST(L8), 550)]),
         ("hears 500 Hz", "500 0 4", 5.5, [(LOST(HYBRID), 1500)]), ("hears 50 Hz", "50 0 8", 9.5, [(LOST(HYBRID), 280)]))]
@@ -814,7 +816,7 @@ tests += [models_new_phrase] + [lambda a=a: models(*a) for a in EIGHT((
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
 # (Version 4: its pieces have 5 bytes and 1 in turns, so the bit has to be back before the next answer, or both sides count them differently. It always is at the ratios
 # this program uses; the "Full" rates of version 3 are the same)
-tests += [lambda a=a: flight(*a) for a in (((50, 4, 5, 0), (250, 16, 5, 2), (500, 32, 5, 2), (100, 8, 5, 0), (333, 16, 5, 1)) if V4 else ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 4, 5, 0), (333, 4, 1, 3)))]
+tests += [lambda a=a: flight(*a) for a in (((50, 4, 5, 0), (250, 16, 5, 2), (500, 32, 5, 2), (100, 8, 5, 0), (333, 16, 5, 1)) if V4 else ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 8, 5, 0), (333, 4, 1, 3)))]
 tests += [lambda q=q: unfit(q) for q in (333, 500)]
 tests += [deaf, loud, flight_other_size, lambda: not_ours("a short burst", 14, BURST="1700"), lambda: not_ours("somebody loud", 14, OTHER="1", ANSWER_TURNS="3 2", LOUD="-9")]
 tests += [lambda q=q: bit_stays(q) for q in (250, 333, 500)] + [lambda q=q: mirrored(q) for q in (250, 333, 500)]

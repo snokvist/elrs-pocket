@@ -27,6 +27,8 @@ using Uid = std::array<uint8_t, 6>;
 inline int sync_channel(int ota) { return ota == 4 ? 40 : kSyncChannel; } // (kSyncChannel: version 3's)
 // What the CRC of a sync packet begins with: all 16 bits, at the rates with 13 bytes; at the others the low 14
 inline uint16_t seed16(const Uid &u, int ota = 3) { return static_cast<uint16_t>((u[4] << 8 | u[5]) ^ (ota == 4 ? 4 << 8 : 3)); }
+// A rate's number in version 4's sync packets
+inline int rate_number4(int rate_hz) { return rate_hz == 500 ? 29 : rate_hz == 333 ? 28 : rate_hz == 250 ? 27 : rate_hz == 150 ? 24 : rate_hz == 100 ? 23 : 21; }
 // The order in which the link with this UID uses the channels
 std::array<uint8_t, kHopLength> hop_sequence(const Uid &uid, int ota = 3);
 

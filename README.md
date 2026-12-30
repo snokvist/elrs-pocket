@@ -63,13 +63,13 @@ With it on, the radio says which model its sticks are for, and a receiver that i
 The same rates on the same radio signal; the packets are others: another sync channel and hop order, the packet's number in its checksum, other sync packets and telemetry.
 
 - **"Armed" is a bit of its own.** TRANSMIT sets it by AUX1, as a radio does that has no other arming switch set. At 100 and 333 Hz AUX1 goes as a channel as well.
-- RECEIVE hands AUX1 on as the packets have it, and "armed" on channel 14, as a real receiver does. A radio can take it from another switch: the page and the sounds go by AUX1 alone. On a
-  link with 16 channels it is not said.
+- RECEIVE hands AUX1 on as the packets have it, and "armed" on channel 14, as a real receiver does. A radio can take it from another switch: the page and the sounds go by AUX1 alone.
 - AUX2 to AUX8 have 64 steps with "wide" switches.
 - **RECEIVE takes the sticks from every other packet.** A receiver's answer looks the same as a packet with sticks, and what tells them apart, the telemetry ratio, is said so seldom that it can
   be missed. But an answer always has an even number, which is in its checksum: what has an odd one is the radio's. So 250 Hz gives new sticks 125 times a second, and AUX1 on or off counts
   after two of these: up to three packets later.
-- **RECEIVE reads 8 channels only at 100 and 333 Hz.** With 12 or 16 every packet has one half of them, AUX1 or the sticks in one half only, and those could stay away for a while. It says so, and stops.
+- **RECEIVE reads 8 channels only at 100 and 333 Hz.** With 12 or 16 every packet has one half of them, AUX1 or the sticks in one half only, and those could stay away for a while. It says so, and stops: with 16 at once, with 12
+  as soon as the other half comes (when telemetry is off that can take some 10 s, and channels 9 to 12 are low until then).
 - When the radio's switch mode is changed while it sends, AUX2 and up can be wrong until its next sync packet, as in a real receiver.
 
 ## Sounds

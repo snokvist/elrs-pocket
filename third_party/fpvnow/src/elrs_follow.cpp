@@ -70,13 +70,17 @@ struct Follower::Impl {
   bool is_ours(const uint8_t *b, uint16_t q) const { return q == own && (ota == 4 || b[4] == uid[3]) && b[5] == uid[4] && ((b[6] ^ uid[5]) & 0xC0) == 0; }
   void take_sync(const uint8_t *b) {
     const int how = b[ota == 4 ? 4 : 3], r = how >> 1 & 7, changed = b[6] ^ uid[5]; // (in version 4 b[3] is the rate)
-    ratio = r ? 1 << (8 - r) : 0, switches = how & 1, model = changed ? ~changed & 63 : -1;
+    ratio = r ? 1 << (8 - r) : 0;
+    if (ota == 3 || b[3] == rate_number4(m->rate_hz)) // (one that says to go to another rate has the switch mode of that)
+      switches = how & 1;
+    model = changed ? ~changed & 63 : -1;
   }
 
   void lock(const Packet &p) {
     m = mode_for(p.rate_hz);
     demod = std::make_unique<Demod>(*m, fs);
     seed = p.seed, index0 = p.bytes[1], nonce0 = p.bytes[2];
+    switches = m->bytes != kFullBytes;
     take_sync(p.bytes);
     period = m->slot_us * 1e-6 * fs, at = p.t * fs + period, k = 1, begun = false, planned = 0, heard = have, there = 0;
     last.reset(), in_last = 0;
