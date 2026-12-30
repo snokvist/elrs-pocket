@@ -889,6 +889,10 @@ int main(int argc, char **argv) {
         std::puts(s.c_str()), said = s;
     }
   }).detach();
+  std::thread([&ports] {
+    for (;; sleep_ms(20))
+      ports.supply();
+  }).detach();
   int failed = 0;
   bool off = false;
   while (!g_stop) {

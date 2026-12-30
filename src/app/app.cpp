@@ -66,6 +66,7 @@ void Settings::load() {
     else if (k == "rate" && std::find(std::begin(kRates), std::end(kRates), n) != std::end(kRates))
       rate = n;
   }
+  top &= uart; // (never on by the UART's key alone)
 }
 
 std::string Settings::models_line() const {
@@ -203,6 +204,8 @@ void App::key(const Press &p, Canvas &c) {
     return typing(p);
   if (p.repeat)
     return;
+  if (p.code != KEY_E)
+    _top = -10;
   const bool on_air = sending();
   if (p.code == KEY_ESC) {
     if (on_air)
@@ -229,12 +232,15 @@ void App::key(const Press &p, Canvas &c) {
   switch (p.code) {
   case KEY_TAB: return go(_page == Page::Rx ? Page::Tx : Page::Rx);
   case KEY_P: _typing = true, _typed.clear(); return;
-  case KEY_U: _set.uart = !_set.uart; break;
+  case KEY_U: _set.uart = !_set.uart, _set.top = false; break; // (the top connector's 5 V come from E E alone)
   case KEY_B: _set.uart_baud = after(kBauds, _set.uart_baud), _set.uart = true; break;
   case KEY_E:
+    if (!_set.top && _t - _top < 0.1) // (both at once, after a stall: nobody has read it yet)
+      return;
     if (!_set.top && _t - _top > 3) // (something may be connected there that must not get them)
       return _top = _t, _toast.show("E again: 5 V on the top connector's pin 6", 3000);
     _set.top = !_set.top, _set.uart |= _set.top, _top = -10;
+    _toast.show(_set.top ? "top connector on: 5 V on its pin 6" : "top connector off, unless it was on before");
     break;
   case KEY_ENTER:
     if (on_air)
@@ -366,8 +372,7 @@ void App::draw_ports(Canvas &c) {
   x = c.text(170, 131, "UART ", kDim);
   const std::string baud = std::to_string(_set.uart_baud);
   x = c.text(x, 131, !_set.uart ? "off" : _radio.uart == "failed" ? "failed" : baud, !_set.uart ? kDim : _radio.uart == "failed" ? kErr : _radio.uart == "ready" ? kOk : kDim);
-  if (_set.uart && _set.top)
-    x = c.text(x, 131, _radio.top == "failed" || _radio.top == "none" ? " no TOP" : " TOP", _radio.top == "on" ? kOk : _radio.top == "off" ? kDim : kErr);
+  x = c.text(x, 131, _radio.top_words(_set.top), _radio.top == "on" ? kOk : _radio.top.empty() || _radio.top == "off" ? kDim : kErr);
   if (_radio.uart_in)
     c.text(x, 131, " in", kTrace);
 }
@@ -386,7 +391,7 @@ void App::draw(Canvas &c) {
     const int y = draw_wrapped(c, 16, 30, kScreenW - 32, a, kText, 118);
     draw_wrapped(c, 16, y + 4, kScreenW - 32, b, kDim, 118);
   };
-  std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = std::string("U UART on/off  B baud rate  E top connector  M ") + (_set.sound ? "mute" : "unmute");
+  std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = std::string("U UART on/off  B baud rate  E top conn.  M ") + (_set.sound ? "mute" : "unmute");
   if (rx)
     k2 = _set.answer ? "T ANSWERS the radio  V " + std::to_string(_set.stages) + "/8  U B E UART  M " + (_set.sound ? "mute" : "unmute") : "T answer the radio  U B E UART  M " + std::string(_set.sound ? "mute" : "unmute");
   char b[64];

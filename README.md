@@ -23,7 +23,7 @@ The board has no Wi-Fi while the app runs; it comes back some 5 s after. The fir
 | Tab | the other page |
 | P | another phrase |
 | U, B | the UART on or off; its baud rate (420000, 400000, 115200, 921600) |
-| E E | the UART on the top connector as well, or no more. **This puts 5 V on that connector's pin 6.** Off at first, and kept |
+| E E | the UART on the top connector as well. **This puts 5 V on that connector's pin 6.** Off at first, and kept until E, once, or U switches it off |
 | M | sounds on or off, while it sends too |
 | Esc Esc | leave |
 | A | RECEIVE, when the radio's Model Match is on: accept this model's sticks, or no more |
@@ -155,7 +155,7 @@ CRSF, 8N1, both directions, the same on both.
   The port they come from does not get the channels back: an echo would keep them alive.
 - While receiving, what comes in is only used when it answers the radio.
 - **The top connector's UART pins are only connected while its 5 V output is on** (that is how the board is wired), and that is off after each start of the board. E, pressed twice,
-  has the app switch it on: while the app runs and the UART is on, and off again after that, unless it was on before. Then there are 5 V on pin 6: connect nothing there that has power of
+  has the app switch it on: while the app runs and the UART is on, and off again after that, unless it was on before. The bottom line says TOP while it is on, and "no TOP" if it did not go on. Then there are 5 V on pin 6: connect nothing there that has power of
   its own, such as a USB adapter's VCC. The level of its signals has not been measured. It is the same UART as Grove's: use one of the two.
 - The Grove port's 5 V is off, and this app leaves it so (Settings > ExtPort). Do not switch it on if what you connect has power of its own.
 - The UART's bits were measured 1 to 2.5 % longer than they should be, which serial receivers allow for.

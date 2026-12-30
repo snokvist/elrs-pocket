@@ -576,34 +576,79 @@ static void test_top() { // the top connector's 5 V: only when it is wanted and 
   const std::string f = "/tmp/elrs-pocket-top-" + std::to_string(::getpid());
   const auto put = [&](const char *v) { std::ofstream(f) << v; };
   const auto is = [&] { std::string v; std::ifstream(f) >> v; return v; };
+  const auto now = [](Ports &p) { return p.supply(), p.status(); };
+  const auto later = [&](Ports &p) { return std::this_thread::sleep_for(std::chrono::milliseconds(1050)), now(p); };
   put("0");
   {
     Ports ports("", "", f);
     ports.uart(true, 420000);
-    CHECK(is() == "0" && ports.status() == "ports none 0 failed 0 off");
+    CHECK(now(ports) == "ports none 0 failed 0 off" && is() == "0");
     ports.header(true);
-    CHECK(is() == "1" && ports.status() == "ports none 0 failed 0 on");
+    CHECK(is() == "0"); // (who gives the orders does not wait for it)
+    CHECK(now(ports) == "ports none 0 failed 0 on" && is() == "1");
     ports.uart(false, 420000);
-    CHECK(is() == "0" && ports.status() == "ports none 0 off 0 off");
+    CHECK(now(ports) == "ports none 0 off 0 off" && is() == "0");
     ports.uart(true, 115200);
-    CHECK(is() == "1");
+    CHECK(now(ports) == "ports none 0 failed 0 on" && is() == "1");
     ports.header(false);
+    CHECK(now(ports) == "ports none 0 failed 0 off" && is() == "0");
+    ports.header(true), now(ports);
+    put("0"); // somebody else: it is told, and stays so, whatever is ordered again
+    CHECK(later(ports) == "ports none 0 failed 0 failed");
+    ports.uart(true, 420000), ports.header(true);
+    CHECK(now(ports) == "ports none 0 failed 0 failed" && is() == "0");
+    ports.header(false), now(ports), ports.header(true);
+    CHECK(now(ports) == "ports none 0 failed 0 on" && is() == "1");
+    if (::getuid() != 0) { // it does not go off: that is told, and tried again
+      ::chmod(f.c_str(), 0444), ports.header(false);
+      CHECK(now(ports) == "ports none 0 failed 0 failed");
+      ports.uart(true, 420000), ports.header(false);
+      CHECK(now(ports) == "ports none 0 failed 0 failed" && is() == "1");
+      ::chmod(f.c_str(), 0644);
+      CHECK(later(ports) == "ports none 0 failed 0 off" && is() == "0");
+    }
+    ports.header(true), now(ports), ports.end();
     CHECK(is() == "0");
-    ports.header(true), ports.end();
-    CHECK(is() == "0");
+    ports.header(false), ports.supply(), ports.header(true), ports.supply();
+    CHECK(is() == "0"); // (over is over)
   }
   put("255"); // somebody else's: it stays
   {
     Ports ports("", "", f);
+    CHECK(now(ports) == "ports none 0 off 0 on");
     ports.uart(true, 420000), ports.header(true);
-    CHECK(is() == "255" && ports.status() == "ports none 0 failed 0 on");
-    ports.header(false), ports.end();
+    CHECK(now(ports) == "ports none 0 failed 0 on" && is() == "255");
+    ports.header(false);
+    CHECK(now(ports) == "ports none 0 failed 0 on" && is() == "255");
+    ports.end();
     CHECK(is() == "255");
   }
   ::unlink(f.c_str());
   Ports none("", "", f + "/none");
   none.uart(true, 420000), none.header(true);
-  CHECK(none.status() == "ports none 0 failed 0 failed");
+  CHECK(now(none) == "ports none 0 failed 0 failed");
+  // What the page makes of it: 5 V that are there are never left out
+  const std::string say = f + ".sh";
+  for (const auto &[line, wanted, not_wanted] : std::vector<std::tuple<std::string, std::string, std::string>>{
+           {"", " TOP", ""}, {"ports idle 1 ready 0 on", " TOP", " TOP"}, {"ports idle 1 ready 0 off", " TOP", ""}, {"ports idle 1 ready 0 failed", " no TOP", " TOP"}, {"ports idle 1 ready 0 none", " no TOP", ""}, {"ports idle 1 ready 0", " no TOP", ""}}) {
+    std::ofstream(say) << "#!/bin/sh\nshift\necho '" << line << "'\nread -r l\n";
+    ::chmod(say.c_str(), 0755);
+    const std::string dir = f + ".d", path = std::getenv("PATH");
+    std::filesystem::create_directories(dir);
+    std::filesystem::copy_file(say, dir + "/sudo", std::filesystem::copy_options::overwrite_existing);
+    ::setenv("PATH", (dir + ":" + path).c_str(), 1);
+    app::RadioClient r;
+    r.start(say);
+    for (int i = 0; i < 40 && r.usb != "idle"; i++, ::usleep(5000))
+      r.update();
+    ::setenv("PATH", path.c_str(), 1);
+    CHECK((r.usb == "idle") == !line.empty() && r.usb_in == !line.empty());
+    CHECK(r.top_words(true) == wanted && r.top_words(false) == not_wanted);
+    r.stop();
+    CHECK(r.top.empty() && r.top_words(false) == std::string());
+    std::filesystem::remove_all(dir);
+  }
+  ::unlink(say.c_str());
 }
 
 static void test_keys() {
@@ -749,11 +794,11 @@ static void test_app() {
   app::Canvas c(app::kScreenW, app::kScreenH);
   const auto key = [&](app::App &a, int code) { a.key({code, 0, false}, c); };
   // Settings from before there were rates, and one that is none
-  for (const char *more : {"", "rate 200\n"}) {
+  for (const char *more : {"", "rate 200\ntop 1\n"}) {
     std::ofstream(set) << "phrase one\nsource usb\nuart 0\nbaud 115200\nstages 4\n" << more;
     app::Settings s;
     s.load();
-    CHECK(s.sound && s.rate == 50 && s.stages == 4 && s.source == "usb" && s.phrase == "one" && !s.uart);
+    CHECK(s.sound && s.rate == 50 && s.stages == 4 && s.source == "usb" && s.phrase == "one" && !s.uart && !s.top);
   }
   {
     app::App a(d + "/radio", d, d);
@@ -766,18 +811,37 @@ static void test_app() {
     // The top connector gets its 5 V when that key is pressed twice, not once; and with it the UART is on
     const std::string rest = "source usb\nstages 4\nrate 50\nanswers on\nanswer off\n";
     CHECK(!app::Settings{}.top);
+    const auto pass = [&](double s) { // so long, for the app
+      for (int i = 0; i < 20; i++, ::usleep(5000))
+        a.step(in, s / 20);
+    };
+    const auto ons = [&] { // how often the 5 V were ordered
+      int n = 0;
+      const std::string t = text(told);
+      for (size_t at = 0; (at = t.find("top on\n", at)) != std::string::npos; at++)
+        n++;
+      return n;
+    };
+    key(a, KEY_E), key(a, KEY_E), pass(4); // (at once: nobody can have read what it says)
+    key(a, KEY_E), pass(1), key(a, KEY_M), key(a, KEY_M), key(a, KEY_E), pass(4); // (another key between them)
+    key(a, KEY_E), pass(1); // (too late: that is a first time again)
+    CHECK(ons() == 0);
     key(a, KEY_E);
-    for (int i = 0; i < 20; i++, ::usleep(5000))
-      a.step(in, 0.2);
-    key(a, KEY_E); // (too late: that is a first time again)
-    CHECK(!wait(a, in, "top on\n" + rest));
-    key(a, KEY_E);
-    CHECK(wait(a, in, "uart 115200\ntop on\n" + rest));
+    CHECK(wait(a, in, "uart 115200\ntop on\n" + rest) && ons() == 1);
     app::Settings top;
     top.load();
     CHECK(top.top && top.uart);
-    key(a, KEY_E), key(a, KEY_U);
+    key(a, KEY_E), pass(1), key(a, KEY_E), pass(1); // off at once, and on again only as before
+    CHECK(wait(a, in, "uart 115200\ntop off\n" + rest) && ons() == 1);
+    key(a, KEY_E), key(a, KEY_U), pass(1); // with the UART off it is off, and the UART's keys do not bring it back
     CHECK(wait(a, in, "uart off\ntop off\n" + rest));
+    const int before_u = ons();
+    top = {}, top.load();
+    CHECK(!top.top && !top.uart);
+    key(a, KEY_U);
+    CHECK(wait(a, in, "uart 115200\ntop off\n" + rest));
+    key(a, KEY_U);
+    CHECK(wait(a, in, "uart off\ntop off\n" + rest) && ons() == before_u);
     key(a, KEY_T);
     CHECK(wait(a, in, "stages 4\nrate 50\nanswers on\nanswer on\nmode rx\n"));
     key(a, KEY_V);
@@ -811,7 +875,7 @@ static void test_app() {
     for (int i = 0; i < 40; i++, ::usleep(5000)) // (until it has read "sending")
       a.step(in, 0.005);
     a.draw(c);
-    key(a, KEY_R), key(a, KEY_V), key(a, KEY_O), key(a, KEY_T); // not while it sends
+    key(a, KEY_R), key(a, KEY_V), key(a, KEY_O), key(a, KEY_T), key(a, KEY_E), a.step(in, 0.5), key(a, KEY_E); // not while it sends
     const auto heard = [&](app::App &x, double s) { // sounds played by then
       for (int i = 0; i < s * 200; i++, ::usleep(5000))
         x.step(in, 0.005);

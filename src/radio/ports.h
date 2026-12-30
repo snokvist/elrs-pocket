@@ -35,8 +35,9 @@ public:
   Ports(std::string usb, std::string uart, std::string supply = "") : _path{std::move(usb), std::move(uart)}, _supply(std::move(supply)) {}
   void uart(bool on, int baud);
   // The UART on the top connector as well: its pins are only connected while that connector's 5 V output is on. So it is on while the UART is, and
-  // off again after that, unless it was on before. This and uart() from one thread
+  // off again after that, unless it was on before. This and uart() from one thread; they only say what is wanted
   void header(bool on);
+  void supply(); // does it, and looks once a second how it is. Every few ms, from a thread of its own: the output is on a slow bus, and nothing else may wait for that
   void send(const crsf::Frame &f, int but = -1); // to both; but: not to this one
   void send_to(Which w, const crsf::Frame &f); // to this one alone
   void wait(int ms);               // until something comes in, or so long. This and poll() from one thread
@@ -47,7 +48,7 @@ public:
   bool says(crsf::Frame &f); // the next frame from a flight controller, at either port; false: none. Those nobody asks for are dropped after a while
   // Call it before the program ends. Closing the USB port waits up to 15 s for what the computer has not read, unless there is no USB any more
   void end();
-  std::string status(); // "ports USB USB_IN UART UART_IN TOP": none | off | idle (no computer) | ready | failed, and 1 if channels come in. TOP: the top connector, none | off | on | failed
+  std::string status(); // "ports USB USB_IN UART UART_IN TOP": none | off | idle (no computer) | ready | failed, and 1 if channels come in. TOP: the top connector's 5 V as they are, none | off | on | failed (they are not as wanted)
 
 private:
   std::mutex _m;
@@ -62,10 +63,12 @@ private:
   int _baud = 420000;
   std::string _supply;
   bool _header = false;
-  std::atomic<bool> _supplied{false}; // it was off, and we switched it on
+  std::atomic<bool> _want{false};
+  std::mutex _supply_m; // supply() and end()
+  bool _wanted = false, _supplied = false, _over = false; // _supplied: it was off, and we switched it on
+  double _seen = -1e9;
   std::atomic<const char *> _top{"off"};
   void keep_open();
-  void supply();
 };
 
 double now_s();

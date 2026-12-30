@@ -117,35 +117,38 @@ bool is_on(const std::string &f) { // (switched on by a 1 it says 255)
 bool put(const std::string &f, bool on) { return static_cast<bool>(std::ofstream(f) << on << std::flush) && is_on(f) == on; }
 } // namespace
 
-void Ports::supply() { // (without the lock: it goes over a slow bus, and the packets do not wait for that)
-  const bool want = _header && _uart_on;
+void Ports::supply() {
   if (_supply.empty())
     return;
-  if (want && !is_on(_supply))
-    _supplied = true, _top = put(_supply, true) ? "on" : "failed";
-  else if (want)
-    _top = "on";
-  else
-    _top = !_supplied.exchange(false) || put(_supply, false) ? "off" : "failed";
+  std::lock_guard<std::mutex> l(_supply_m);
+  const bool want = _want, now = want != _wanted;
+  if (_over || (!now && now_s() - _seen < 1))
+    return;
+  if (now && want && !_supplied && !is_on(_supply))
+    _supplied = true, put(_supply, true); // (once: whoever switches it off after that has a reason)
+  else if (!want && _supplied && put(_supply, false)) // (if not, again in a second)
+    _supplied = false;
+  const bool on = is_on(_supply);
+  _top = want ? (on ? "on" : "failed") : !on ? "off" : _supplied ? "failed" : "on";
+  _wanted = want, _seen = now_s();
 }
 
-void Ports::header(bool on) { _header = on, supply(); }
+void Ports::header(bool on) { _header = on, _want = _header && _uart_on; }
 
 void Ports::end() {
-  if (_supplied.exchange(false))
-    put(_supply, false);
   if (_path[Usb].rfind("/dev/ttyGS", 0) == 0)
     std::ofstream(kGadget) << "\n" << std::flush; // (without the lock: this has to work at any time)
+  std::lock_guard<std::mutex> l(_supply_m);
+  _over = true; // (nothing switches it on after this)
+  if (_supplied && put(_supply, false))
+    _supplied = false;
 }
 
 void Ports::uart(bool on, int baud) {
-  {
-    std::lock_guard<std::mutex> l(_m);
-    if (on != _uart_on || baud != _baud)
-      _port[Uart].shut(), _at[Uart] = _tried[Uart] = -1e9;
-    _uart_on = on, _baud = baud;
-  }
-  supply();
+  std::lock_guard<std::mutex> l(_m);
+  if (on != _uart_on || baud != _baud)
+    _port[Uart].shut(), _at[Uart] = _tried[Uart] = -1e9;
+  _uart_on = on, _baud = baud, _want = _header && _uart_on;
 }
 
 void Ports::send(const crsf::Frame &f, int but) {

@@ -14,9 +14,12 @@ echo "state starting"
 if out=$(./sdr-up.sh "$PWD" 2>&1); then
 	usb=$(./usb-serial.sh up 2> /dev/null) || usb=
 	top=/sys/class/leds/ext_5v_out/brightness # the top connector's 5 V output, which its UART needs
-	was=$(cat $top 2> /dev/null) || top=
+	mark=/run/elrs-pocket.top # there from before it can be switched on until it is off again
+	was=$(cat "$top" 2> /dev/null) || top=
+	[ -z "$top" ] || [ ! -e $mark ] || { echo 0 > "$top" && was=0; } # (left on: this script was killed too)
+	[ "$was" != 0 ] || : > $mark
 	./elrs-radio ${usb:+--usb "$usb"} --uart /dev/serial0 ${top:+--top "$top"}
-	[ "$was" != 0 ] || echo 0 > "$top" # (it does that itself, unless it was killed)
+	[ "$was" != 0 ] || { echo 0 > "$top" && rm -f $mark; } # (it does that itself, unless it was killed. Whoever else switched it on meanwhile: off is safe)
 	./usb-serial.sh down 2> /dev/null
 else
 	echo "error $(echo "$out" | tail -n 1)"
