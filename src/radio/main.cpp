@@ -85,7 +85,7 @@ void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms
 void sleep_until(double t) { // (now_s()'s clock)
   std::this_thread::sleep_until(std::chrono::steady_clock::time_point(std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(t))));
 }
-// This thread before everything else that wants a CPU; of ours, the higher number first. The kernel's own threads for the chip have 50.
+// This thread before everything else that wants a CPU; of ours, the higher number first.
 // Programs it starts are ordinary ones
 constexpr int kSamples = 40, kPackets = 39, kSerial = 38, kDecode = 30;
 void before_others(int how) {
@@ -176,7 +176,7 @@ class Reader {
 public:
   explicit Reader(wsdr::Cyw43Rx &rx) : _t([this, &rx] {
     before_others(kSamples);
-    std::vector<int8_t> room(32768); // the driver waits for 8192, 0.8 ms, and gives more only once behind: each read takes nearly as long, so nothing else catches up
+    std::vector<int8_t> room(32768); // it waits for 8192, 0.8 ms, and gives more only once behind: each read takes nearly as long, so nothing else catches up
     try {
       while (!_stop) {
         const size_t n = rx.read(room.data(), room.size());
@@ -890,6 +890,8 @@ int main(int argc, char **argv) {
     const std::string a = argv[i];
     if (a == "--wanted")
       return wanted() ? 0 : 1;
+    else if (a == "--tidy") // (for sdr-down.sh)
+      return wsdr::Cyw43Chip::tidy() ? 0 : 1;
     else if (a == "--dry")
       g_dry = true;
     else if (a == "--usb" && i + 1 < argc)

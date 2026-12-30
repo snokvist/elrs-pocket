@@ -19,7 +19,8 @@ was=$(cat "$top" 2> /dev/null) || top=
 top_off() { # (the radio program does that itself, unless it was killed. Whoever else switched it on meanwhile: off is safe)
 	[ "$was" != 0 ] || { echo 0 > "$top" && rm -f $mark; }
 }
-if out=$(./sdr-up.sh "$PWD" 2>&1); then
+if out=$(./sdr-up.sh 2>&1); then
+	[ -z "$out" ] || echo "$out" >&2 # (a warning)
 	usb=$(./usb-serial.sh up 2> /dev/null) || usb=
 	./elrs-radio ${usb:+--usb "$usb"} --uart /dev/serial0 ${top:+--top "$top"}
 	top_off
@@ -27,7 +28,8 @@ if out=$(./sdr-up.sh "$PWD" 2>&1); then
 else
 	top_off
 	echo "error $(echo "$out" | tail -n 1)"
-	# refused before it touched anything (modules for another kernel, say): the Wi-Fi is as it was, leave it alone
-	ls /sys/kernel/debug/ieee80211/phy*/wsdr_ops > /dev/null 2>&1 || ! ls -d /sys/bus/sdio/drivers/brcmfmac/*/net/* > /dev/null 2>&1 || exit 0
+	# refused before it touched anything (another board, say): the Wi-Fi is as it was, leave it alone
+	! ls -d /sys/bus/sdio/drivers/brcmfmac/*/net/* > /dev/null 2>&1 || exit 0
 fi
 out=$(./sdr-down.sh 2>&1) || echo "wifi $(echo "$out" | tail -n 1)"
+echo "$out" >&2

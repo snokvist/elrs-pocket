@@ -3,8 +3,8 @@
 // gap, and hops that begin at a given sample. It can answer in between: send a packet at a given sample, when it was started for that
 // (Cyw43Answers); else nothing in here sends.
 //
-// It needs the driver of driver/ and the chip at 164 MHz: tools/sdr-up.sh, which takes the Wi-Fi away until
-// sdr-down.sh. Root (the driver's files are in debugfs). What runs on the chip: firmware/.
+// It needs the chip for itself: tools/sdr-up.sh, which takes the Wi-Fi away until sdr-down.sh. Root. How the chip is reached and started:
+// cyw43_host.h. What runs on it: firmware/.
 #pragma once
 
 #include <cstdint>

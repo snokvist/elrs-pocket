@@ -51,7 +51,7 @@ public:
     double tune_us = 0, make_us = 0, on_us = 0, off_us = 0, hear_us = 0, back_us = 0; // the most these took
   };
   ~Cyw43Tx();
-  // Loads the chip and begins with these packets, numbers 0 and on. About 1 s, 4 more when the chip has to be started anew first
+  // Loads the chip and begins with these packets, numbers 0 and on. About 1 s, half a second more when the chip has to be started anew first
   // (after each run, and when it has slept). Throws std::runtime_error. False: not wanted any more, nothing was sent.
   bool start(const Cyw43TxConfig &c, const std::vector<Cyw43TxPacket> &first);
   Status status(); // throws when the chip has stood still for half a second
