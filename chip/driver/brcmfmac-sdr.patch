@@ -1,3 +1,6 @@
+SPDX-License-Identifier: ISC
+brcmfmac's own licence (LICENSES/brcmfmac-ISC.txt). Against raspberrypi/linux ba32401d1a428be5a16e4900d03ec8334f8e5a42 (rpi-6.18.y, 6.18.70).
+
 diff -ru a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcmsdh.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcmsdh.c
 --- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcmsdh.c
 +++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcmsdh.c

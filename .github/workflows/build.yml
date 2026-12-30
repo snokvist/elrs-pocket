@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests: # (not the two radio suites: they measure times)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libfftw3-dev
+      - run: cmake -B build && cmake --build build -j"$(nproc)"
+      - run: ctest --test-dir build --output-on-failure -R '^(link|follow)$'
+  package:
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    steps:
+      - run: apt-get update -q && apt-get install -y -q --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # (the version names the commit, or the tag)
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: packaging/build-all.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elrs-pocket_arm64
+          path: out/elrs-pocket_arm64.deb
+          if-no-files-found: error

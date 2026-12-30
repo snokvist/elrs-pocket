@@ -12,7 +12,7 @@ dev() { for f in /sys/kernel/debug/ieee80211/phy*/wsdr_ops; do [ -e "$f" ] && ls
 
 for ko in brcmfmac brcmfmac-cyw; do
 	have=$(modinfo -F vermagic "$mods/$ko.ko" 2>/dev/null | cut -d' ' -f1)
-	[ "$have" = "$(uname -r)" ] || { echo "$mods/$ko.ko is for '$have', this is $(uname -r): build it (driver/build.sh)"; exit 1; }
+	[ "$have" = "$(uname -r)" ] || { echo "The Wi-Fi driver made for this fits the kernel ${have:-(none: it is missing)} only, and this board has $(uname -r). It needs another release"; exit 1; }
 done
 T=/run/wsdr-fw		# stays until sdr-down.sh: a reset of the chip loads the firmware again
 case "$(cat $FW)" in "" | "$T") ;; *) echo "firmware_class has a path already ($(cat $FW)): not touched"; exit 1 ;; esac

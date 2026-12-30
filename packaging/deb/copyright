@@ -1,0 +1,32 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: elrs-pocket
+Source: https://github.com/snokvist/elrs-pocket
+Comment: The version names the commit it was built from, unless it is a release: that has a tag. Beside this file: README.md, where each part
+ comes from, and the texts of the licences.
+
+Files: *
+Copyright: 2026 snokvist
+License: GPL-2.0-only
+ LICENSE
+
+Files: usr/lib/elrs-pocket/brcmfmac.ko usr/lib/elrs-pocket/brcmfmac-cyw.ko
+Copyright: 2010-2022 Broadcom Corporation
+License: ISC
+ brcmfmac-ISC.txt
+
+Files: usr/lib/elrs-pocket/elrs-radio
+Copyright: 2026 snokvist
+ 2026 Vladimír Smitka (cyw43-fun, parts of the programs for the Wi-Fi chip in it)
+License: GPL-2.0-only and Expat
+ LICENSE, cyw43-fun-MIT.txt
+
+Files: usr/share/APPLaunch/bin/elrs-pocket
+Copyright: 2026 snokvist
+ 2010 Dimitar Toshkov Zhekov (Terminus Font, the letters in it)
+License: GPL-2.0-only and OFL-1.1
+ LICENSE, Terminus-OFL-1.1.txt
+
+Files: usr/lib/elrs-pocket/sounds/*
+Copyright: the EdgeTX project and its contributors
+License: GPL-2.0-only
+ LICENSE; changed, see NOTICE.txt beside them

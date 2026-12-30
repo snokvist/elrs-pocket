@@ -1,0 +1,15 @@
+Package: elrs-pocket
+Version: @VERSION@
+Architecture: arm64
+Maintainer: snokvist <snokvist@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.38), libfftw3-single3, python3, systemd, kmod, iw, iproute2, procps, raspi-utils-core
+Recommends: pipewire-bin, network-manager
+Section: hamradio
+Priority: optional
+Homepage: https://github.com/snokvist/elrs-pocket
+Description: ExpressLRS receiver and transmitter for the M5Stack Cardputer Zero
+ It uses the board's own Wi-Fi chip as a software-defined radio, and needs no
+ radio module. The board has no Wi-Fi while the app runs.
+ .
+ A bench tool: do not fly with it.

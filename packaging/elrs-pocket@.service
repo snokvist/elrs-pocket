@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=elrs-pocket's radio
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/lib/elrs-pocket/elrs-radio.sh
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# To stop it is to end the radio program; the script then gives the Wi-Fi back, and must not be killed before. Again and again, as
+# the radio may only be about to start. (The script and what it runs ignore SIGTERM)
+ExecStop=/bin/sh -c 'while kill -0 $MAINPID 2>/dev/null; do pkill -TERM -P $MAINPID -x elrs-radio; sleep .2; done'
+KillMode=control-group
+TimeoutStopSec=90

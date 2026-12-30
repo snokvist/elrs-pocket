@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // elrs-pocket: the M5Stack Cardputer Zero as an ExpressLRS receiver and transmitter, by its own Wi-Fi chip.
 //   elrs-pocket [--fb /dev/fb_lcd|none] [--kbd auto|PATH|none] [--keys FIFO] [--shots DIR] [--radio PATH] [--sounds DIR]
-// --keys, --shots: input.h; where Fn+P puts a picture of the screen. --radio, --sounds: the radio's script and the spoken words, where they
-// are not installed.
+//   elrs-pocket --version
+// --keys, --shots: input.h; where Fn+P puts a picture of the screen. --radio: the socket of the radio's service, or a program to run in its
+// place; --sounds: the spoken words, where they are not installed.
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -21,7 +22,9 @@ volatile std::sig_atomic_t g_stop = 0;
 
 int main(int argc, char **argv) {
   const char *home = std::getenv("HOME");
-  std::string fbdev = "/dev/fb_lcd", kbd = "auto", fifo, shots = home ? home : "/tmp", radio = "/usr/local/lib/elrs-pocket/elrs-radio.sh", sounds = "/usr/local/lib/elrs-pocket/sounds";
+  std::string fbdev = "/dev/fb_lcd", kbd = "auto", fifo, shots = home ? home : "/tmp", radio = "/run/elrs-pocket.sock", sounds = "/usr/lib/elrs-pocket/sounds";
+  if (argc == 2 && std::string(argv[1]) == "--version")
+    return std::puts("elrs-pocket " ELRS_POCKET_VERSION), 0;
   for (int i = 1; i < argc; i += 2) {
     const std::string k = argv[i];
     std::string *to = k == "--fb" ? &fbdev : k == "--kbd" ? &kbd : k == "--keys" ? &fifo : k == "--shots" ? &shots : k == "--radio" ? &radio : k == "--sounds" ? &sounds : nullptr;

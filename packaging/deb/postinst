@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+# From before there was a package
+rm -f /etc/sudoers.d/elrs-pocket
+rm -rf /usr/local/lib/elrs-pocket
+case "$1" in configure | abort-upgrade | abort-deconfigure | abort-remove)
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload
+		systemctl enable --quiet elrs-pocket.socket
+		systemctl restart elrs-pocket.socket
+	else
+		systemctl enable --quiet elrs-pocket.socket || true
+	fi
+	;;
+esac
+sync # (this board is often just switched off)

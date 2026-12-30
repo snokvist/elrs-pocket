@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Where the app reaches its radio, which needs root: whoever is in plugdev may connect, and each connection is one elrs-pocket@.service
+[Unit]
+Description=elrs-pocket's radio, for the app
+
+[Socket]
+ListenStream=/run/elrs-pocket.sock
+SocketGroup=plugdev
+SocketMode=0660
+RemoveOnStop=yes
+Accept=yes
+# (not 1: the last one still gives the Wi-Fi back when the app is opened again. They wait for each other: elrs-radio.sh)
+MaxConnections=3
+
+[Install]
+WantedBy=sockets.target

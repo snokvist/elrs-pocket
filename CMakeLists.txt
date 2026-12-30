@@ -3,7 +3,7 @@
 #   cmake -B build && cmake --build build && ctest --test-dir build
 # The tests run on any Linux; the app opens there too (elrs-pocket --fb none).
 cmake_minimum_required(VERSION 3.21)
-project(elrs_pocket CXX)
+project(elrs_pocket VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
@@ -29,6 +29,7 @@ add_executable(elrs-radio src/radio/main.cpp)
 target_link_libraries(elrs-radio PRIVATE link chip Threads::Threads)
 
 add_executable(elrs-pocket src/app/main.cpp src/app/app.cpp src/app/radio.cpp src/app/draw.cpp src/app/fb.cpp src/app/input.cpp src/app/lease.cpp src/app/sound.cpp)
+target_compile_definitions(elrs-pocket PRIVATE ELRS_POCKET_VERSION="${PROJECT_VERSION}")
 foreach(t chip link elrs-radio elrs-pocket)
   target_compile_options(${t} PRIVATE -Wall -Wextra -fno-math-errno)
 endforeach()
