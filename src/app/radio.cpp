@@ -18,7 +18,7 @@ static double now_s() { return std::chrono::duration<double>(std::chrono::steady
 
 void RadioClient::start(const std::string &command) {
   stop();
-  state = "starting", error.clear(), _line.clear(), sticks = false, usb = "none", uart = "off", usb_in = uart_in = false;
+  state = "starting", error.clear(), _line.clear(), sticks = false, usb = "none", uart = "off", top = "none", usb_in = uart_in = false;
   int in[2], out[2];
   if (::pipe2(in, O_CLOEXEC) != 0)
     return void(error = std::strerror(errno));
@@ -100,10 +100,10 @@ void RadioClient::take(const std::string &l) {
   } else if (l.rfind("flies ", 0) == 0) {
     flight.mode = l.substr(6), flight.mode_at = now_s();
   } else if (l.rfind("ports ", 0) == 0) {
-    char a[16] = "", b[16] = "";
+    char a[16] = "", b[16] = "", t[16] = "";
     int x = 0, y = 0;
-    if (std::sscanf(s, "ports %15s %d %15s %d", a, &x, b, &y) == 4)
-      usb = a, uart = b, usb_in = x, uart_in = y;
+    if (std::sscanf(s, "ports %15s %d %15s %d %15s", a, &x, b, &y, t) == 5)
+      usb = a, uart = b, top = t, usb_in = x, uart_in = y;
   } else if (l.rfind("done ", 0) != 0 && !l.empty() && state == "starting") {
     error = l; // (sudo's own words, or the script's)
   }

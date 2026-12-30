@@ -13,7 +13,10 @@ flock -w 20 8 || { echo "error the Wi-Fi chip is in use by wsdr-pocket"; exit 1;
 echo "state starting"
 if out=$(./sdr-up.sh "$PWD" 2>&1); then
 	usb=$(./usb-serial.sh up 2> /dev/null) || usb=
-	./elrs-radio ${usb:+--usb "$usb"} --uart /dev/serial0
+	top=/sys/class/leds/ext_5v_out/brightness # the top connector's 5 V output, which its UART needs
+	was=$(cat $top 2> /dev/null) || top=
+	./elrs-radio ${usb:+--usb "$usb"} --uart /dev/serial0 ${top:+--top "$top"}
+	[ "$was" != 0 ] || echo 0 > "$top" # (it does that itself, unless it was killed)
 	./usb-serial.sh down 2> /dev/null
 else
 	echo "error $(echo "$out" | tail -n 1)"

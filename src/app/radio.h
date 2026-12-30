@@ -45,7 +45,7 @@ public:
     std::string mode;
   } flight;
   double now = 0; // at the last update(), as flight's times
-  std::string usb = "none", uart = "off"; // ports.h
+  std::string usb = "none", uart = "off", top = "none"; // ports.h
   bool usb_in = false, uart_in = false;
 
   // The page's words for these. It comes every few seconds: after 20 s it is no news any more, after a minute it is gone ("")

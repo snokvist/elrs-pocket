@@ -551,9 +551,9 @@ static void test_ports() {
   ::fcntl(far, F_SETFL, O_NONBLOCK);
   Ports ports("", name);
   ports.poll();
-  CHECK(ports.status() == "ports none 0 off 0");
+  CHECK(ports.status() == "ports none 0 off 0 none");
   ports.uart(true, 420000), ports.poll();
-  CHECK(ports.status() == "ports none 0 ready 0");
+  CHECK(ports.status() == "ports none 0 ready 0 none");
   const auto f = crsf::channels_frame(crsf::at_rest());
   uint8_t b[4096];
   ports.send(f);
@@ -569,7 +569,41 @@ static void test_ports() {
   std::this_thread::sleep_for(std::chrono::milliseconds(500));
   ::close(near), ::close(far); // unplugged: no crash, and it says so
   ports.poll(), ports.poll(); // (nothing has been sent: that alone must be enough)
-  CHECK(ports.status() == "ports none 0 failed 0");
+  CHECK(ports.status() == "ports none 0 failed 0 none");
+}
+
+static void test_top() { // the top connector's 5 V: only when it is wanted and the UART is on, and as it was after that
+  const std::string f = "/tmp/elrs-pocket-top-" + std::to_string(::getpid());
+  const auto put = [&](const char *v) { std::ofstream(f) << v; };
+  const auto is = [&] { std::string v; std::ifstream(f) >> v; return v; };
+  put("0");
+  {
+    Ports ports("", "", f);
+    ports.uart(true, 420000);
+    CHECK(is() == "0" && ports.status() == "ports none 0 failed 0 off");
+    ports.header(true);
+    CHECK(is() == "1" && ports.status() == "ports none 0 failed 0 on");
+    ports.uart(false, 420000);
+    CHECK(is() == "0" && ports.status() == "ports none 0 off 0 off");
+    ports.uart(true, 115200);
+    CHECK(is() == "1");
+    ports.header(false);
+    CHECK(is() == "0");
+    ports.header(true), ports.end();
+    CHECK(is() == "0");
+  }
+  put("255"); // somebody else's: it stays
+  {
+    Ports ports("", "", f);
+    ports.uart(true, 420000), ports.header(true);
+    CHECK(is() == "255" && ports.status() == "ports none 0 failed 0 on");
+    ports.header(false), ports.end();
+    CHECK(is() == "255");
+  }
+  ::unlink(f.c_str());
+  Ports none("", "", f + "/none");
+  none.uart(true, 420000), none.header(true);
+  CHECK(none.status() == "ports none 0 failed 0 failed");
 }
 
 static void test_keys() {
@@ -725,10 +759,25 @@ static void test_app() {
     app::App a(d + "/radio", d, d);
     app::Input in;
     a.begin();
-    CHECK(wait(a, in, "phrase one\nmodels none\nuart off\nsource usb\nstages 4\nrate 50\nanswers on\nanswer off\nmode rx\n"));
+    CHECK(wait(a, in, "phrase one\nmodels none\nuart off\ntop off\nsource usb\nstages 4\nrate 50\nanswers on\nanswer off\nmode rx\n"));
     key(a, KEY_R), key(a, KEY_V); // (nothing to choose while receiving)
     // To answer the radio is to send: it is off at first, it is kept, and with it there is a power to choose. Each is a new start
     CHECK(!app::Settings{}.answer);
+    // The top connector gets its 5 V when that key is pressed twice, not once; and with it the UART is on
+    const std::string rest = "source usb\nstages 4\nrate 50\nanswers on\nanswer off\n";
+    CHECK(!app::Settings{}.top);
+    key(a, KEY_E);
+    for (int i = 0; i < 20; i++, ::usleep(5000))
+      a.step(in, 0.2);
+    key(a, KEY_E); // (too late: that is a first time again)
+    CHECK(!wait(a, in, "top on\n" + rest));
+    key(a, KEY_E);
+    CHECK(wait(a, in, "uart 115200\ntop on\n" + rest));
+    app::Settings top;
+    top.load();
+    CHECK(top.top && top.uart);
+    key(a, KEY_E), key(a, KEY_U);
+    CHECK(wait(a, in, "uart off\ntop off\n" + rest));
     key(a, KEY_T);
     CHECK(wait(a, in, "stages 4\nrate 50\nanswers on\nanswer on\nmode rx\n"));
     key(a, KEY_V);
@@ -1030,7 +1079,7 @@ static void test_heard() {
 
 int main() {
   std::signal(SIGPIPE, SIG_IGN); // (as the app has it)
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_pieces(), test_answers(), test_said(), test_ports(), test_keys(), test_ear(), test_app(), test_heard();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }
