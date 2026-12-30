@@ -31,7 +31,8 @@ public:
   // says which it is, and a radio can be set to another while it sends: what does not look like the last one's is not handed on before the next one.
   bool full(const uint8_t *b, bool sixteen, crsf::Channels &out);
   void sync(bool sixteen); // a sync packet has come, and says this: call it before full()'s next
-  void forget() { _known = _heard = _row = _told = 0, _both = _doubt = _turning = false, _ch = crsf::at_rest(); } // the link is lost. (The next one can be at a rate that does not send them all)
+  void skip() { _row = 0, _skipped = true, _since++; } // a packet has come that is not given to it (Follower::Slot::sure)
+  void forget() { _known = _heard = _row = _told = _since = 0, _skipped = false, _both = _doubt = _turning = false, _ch = crsf::at_rest(); } // the link is lost. (The next one can be at a rate that does not send them all)
 
 private:
   bool take(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, crsf::Channels &out);
@@ -43,6 +44,8 @@ private:
   bool _turning = false;
   unsigned _known = 0, _heard = 0, _row = 0;            // _heard, _row: full()'s packets; those of the first set in a row
   unsigned _told = 0;                                   // sync packets in a row that say another number of channels
+  unsigned _since = 0; // full()'s packets since the last of the first set, with those that were skipped
+  bool _skipped = false; // .. and there were some
   bool _sixteen = false, _both = false, _doubt = false; // _both: the second set has come since the last sync packet
 };
 

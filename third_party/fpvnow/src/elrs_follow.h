@@ -42,6 +42,10 @@ public:
     uint8_t nonce = 0; // the link's packet counter
     bool telemetry = false; // the transmitter listens in this one
     bool ok = false;   // read, and it is this link's; the rest only then
+    // False: it can be the receiver's answer, and no packet with sticks. In version 4 the two look the same, and only the telemetry ratio tells them apart. The
+    // radio changes it at times (to 1:2 while it sends its receiver something), and says so in a single sync packet: when one that can have been that is
+    // missed, no packet with an even number is sure until the next sync packet. (Answers never have odd ones)
+    bool sure = true;
     int type = 0;      // kSticks ..
     uint8_t bytes[kBytes] = {0};
     uint8_t full[kFullBytes] = {0}; // as it was sent, at an 8-channel rate (100 and 333 Hz): it has more channels than bytes can say

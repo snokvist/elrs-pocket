@@ -17,6 +17,8 @@
 // BURST: so many samples of somebody else at the beginning of each.
 // ANSWER_TURNS="A B": A answers, then B that do not come, and so on; each time it says one % less. WANDER: they come up to 0.04 ms earlier, each at another time. DEAF: at that answer slot it gets no samples.
 // VERSION=4: the radio and the receiver out there are ExpressLRS 4's. A packet whose checksum is not right for its slot is "stale" in both.
+// BOOST: (version 4) in the second half of each part of HEAR one packet in so many is a real receiver's answer; the sync packet that said so was not heard, nor
+// is any after it. Read as sticks it would say armed.
 // HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
 #include <bit>
@@ -328,6 +330,7 @@ std::vector<int8_t> heard() {
     if (rate != before) // another link
       k = static_cast<unsigned>(m.hop_every) * 78, before = rate, out.resize(out.size() + 1000000);
     const bool mirrored = !(uid[5] & 1), full = m.bytes == kFullBytes;
+    const unsigned hop = static_cast<unsigned>(m.hop_every), more = static_cast<unsigned>(given("BOOST")), from = more ? (k + static_cast<unsigned>(secs * rate / 2)) / hop * hop : ~0u;
     for (const unsigned end = k + static_cast<unsigned>(secs * rate); k < end; k++) {
       const unsigned index = k / static_cast<unsigned>(m.hop_every) % kHopLength;
       uint8_t b[kFullBytes] = {0};
@@ -353,6 +356,14 @@ std::vector<int8_t> heard() {
       } else {
         four(1, 0, 0), b[6] = static_cast<uint8_t>(k % 7 << 3 | (k % 7 || whose == 2 ? 0 : 5) | (whose == 5 ? 0x80 : 0)); // (AUX2 high, the others low)
       }
+      const bool lost = k == from + 1 || (k > from && (b[0] & 3) == kSync);
+      if (more && k > from + 1 && (k & 255) % more == 0) {
+        std::fill(b, b + kFullBytes, uint8_t{0xEE});
+        if (full)
+          b[0] = 0x80, b[1] = 61, b[2] = 72 | 128, b[3] = 99, b[4] = 28;
+        else
+          b[0] = 0, b[1] = 0, b[2] = 61, b[3] = 72 | 128, b[4] = 99, b[5] = 28;
+      }
       const uint16_t seed = static_cast<uint16_t>(seed16(uid, g_ota) ^ (g_ota == 4 && (b[0] & 3) != kSync ? k & 255 : 0));
       if (full) {
         const uint16_t c = crc16(b, 11, seed);
@@ -373,6 +384,8 @@ std::vector<int8_t> heard() {
         g_free.push_back({at / 2, seq[index], &m});
         continue;
       }
+      if (lost)
+        continue;
       for (size_t i = 0; i < std::min(slot, w.size()); i++)
         out[at + 2 * i] = static_cast<int8_t>(std::lround(40 * w[i].real())), out[at + 2 * i + 1] = static_cast<int8_t>(std::lround((mirrored ? -40 : 40) * w[i].imag()));
     }

@@ -282,7 +282,7 @@ public:
         _on.push_back({h.at, h.channel});
     for (const auto &s : slots) {
       _last = s;
-      if (s.ok)
+      if (s.ok && s.sure)
         _good = s.at, _says.heard(s.at, mode_for(st.rate_hz)->bytes == kFullBytes ? s.full : s.bytes, s.nonce, st.tlm_ratio, !st.switches);
     }
     while (_on.size() > 1 && _on[1].at < _last.at)
@@ -395,6 +395,10 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
       change |= other;
       if (!s.ok)
         continue;
+      if (!s.sure) {
+        unpack.skip();
+        continue;
+      }
       last = s;
       if (s.model != from)
         from = s.model, old = 12;

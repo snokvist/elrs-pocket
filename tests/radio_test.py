@@ -223,9 +223,9 @@ def held_up_at_change(ms):
     r.end()
 
 
-def hears(name, hear, secs, want):
+def hears(name, hear, secs, want, **env):
     # the receiver: what it hands on, frame by frame, of a radio whose AUX1 is low and AUX2 high; want: channels from the fifth on, and how many frames at least
-    r = Radio(name, HEAR=hear)
+    r = Radio(name, HEAR=hear, **env)
     r.say("source keys", "mode rx")
     out, buf, end = [], b"", time.monotonic() + secs + V4  # (4: its signal takes longer to make, no two packets are the same)
     while time.monotonic() < end:
@@ -770,6 +770,12 @@ tests += [lambda a=a: hears(*a) for a in (
     ("hears 8 channels", "333 8 2.5", 4, [(L8, 700)]), ("hears 12", "333 12 2.5", 4, [(L12, 700)]), ("hears 16", "333 16 2.5", 4, [(L16, 700)]), ("hears 100 Hz", "100 16 5", 7, [(L16, 420)]),
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)]))]
+# A real receiver's answers where RECEIVE does not expect them: never sticks, never armed; and the sticks go on
+LOST = lambda l: l[:10] + [None, None]  # (some packets do not come: the quality, channel 15, goes down)
+if V4:
+    tests += [lambda a=a, n=n: hears(f"{a[0]}, and 1 in {n} is a real receiver's", *a[1:], RATIO="64", BOOST=str(n)) for n in (2, 4) for a in (
+        ("hears 8 channels", "333 8 5", 6.5, [(LOST(L8), 950)]), ("hears 12", "333 12 5", 6.5, [(LOST(L12), 950)]), ("hears 16", "333 16 5", 6.5, [(L16, 700)]),
+        ("hears 500 Hz", "500 0 4", 5.5, [(LOST(HYBRID), 1100)]), ("hears 50 Hz", "50 0 8", 9.5, [(LOST(HYBRID), 170)]))]
 OTHER, OURS = ["model 5", "state other"], ["model none", "state locked"]
 BATTERY = b"\xc8\x0a\x08" + bytes([0, 168, 0, 21, 0, 1, 44, 88])
 BATTERY += bytes([crc(BATTERY[2:])])
