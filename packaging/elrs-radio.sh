@@ -20,6 +20,7 @@ top_off() { # (the radio program does that itself, unless it was killed. Whoever
 	[ "$was" != 0 ] || { echo 0 > "$top" && rm -f $mark; }
 }
 if out=$(./sdr-up.sh 2>&1); then
+	[ -z "$out" ] || echo "$out" >&2 # (a warning)
 	usb=$(./usb-serial.sh up 2> /dev/null) || usb=
 	./elrs-radio ${usb:+--usb "$usb"} --uart /dev/serial0 ${top:+--top "$top"}
 	top_off
@@ -31,3 +32,4 @@ else
 	! ls -d /sys/bus/sdio/drivers/brcmfmac/*/net/* > /dev/null 2>&1 || exit 0
 fi
 out=$(./sdr-down.sh 2>&1) || echo "wifi $(echo "$out" | tail -n 1)"
+echo "$out" >&2
