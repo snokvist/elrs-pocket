@@ -57,6 +57,10 @@ std::vector<uint8_t> installed_file(const std::string &end) {
 // The firmware's start values for the PLL with the 37.4 MHz crystal: its CPU at 164 MHz in place of 82. One word: the dividers of the CPU
 // (byte 0) and of the buses with the MAC (byte 1), from 4 to 2. The PLL takes them only while it is stopped, so before the start
 void faster(std::vector<uint8_t> &b) {
+  // First, is it the one? The programs for the chip have addresses of just this build in them; it says at its end which it is
+  static const std::string kBuild = "Version: 7.95.75 (0a0104c CY) CRC: 16c9d604 ";
+  if (std::search(b.begin(), b.end(), kBuild.begin(), kBuild.end()) == b.end())
+    fail("another firmware is installed than the one this was made for (7.95.75)");
   static constexpr uint8_t kEntry[12] = {0x31, 0x04, 0x00, 0x00, 0x8c, 0x2e, 0xba, 0x00, 0x04, 0x04, 0x04, 0x04};
   const auto at = std::search(b.begin(), b.end(), std::begin(kEntry), std::end(kEntry));
   if (at == b.end() || std::search(at + 1, b.end(), std::begin(kEntry), std::end(kEntry)) != b.end())
