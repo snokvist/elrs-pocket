@@ -54,7 +54,7 @@ sudo apt install ./elrs-pocket_arm64.deb
 - **Wi-Fi is off while the app runs**, and SSH over Wi-Fi with it. It comes back some 3 s after you leave; if not, a restart brings it back.
 - While it runs, the app's radio part has the Wi-Fi chip in place of the kernel, with a changed copy of its firmware in memory. Nothing installed is touched, and no driver is added.
 - The radio part runs as root, started by systemd when the app asks for it. The app itself does not. Whoever is in the group `plugdev`, as the board's own user is, can start it.
-- **It needs the Wi-Fi firmware 7.95.75**, which the system has. Should an update bring another one, the app says so, and the Wi-Fi comes back. It then needs a new release. A new kernel should not matter, but no other one has been tried.
+- **It needs the Wi-Fi firmware 7.95.75**, which the system has. Should an update bring another one, the app says so, and the Wi-Fi comes back when you leave. It then needs a new release. A new kernel should not matter, but no other one has been tried.
 
 ## Quick start
 

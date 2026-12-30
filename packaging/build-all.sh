@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# The whole package, as it is released. On Debian 13 for arm64 (a Raspberry
-# Pi with 64 bits, or a container), as root, as it installs what it needs. Not on the Cardputer Zero: it has too little memory.
+# The whole package, as it is released. On Debian 13 for arm64 (a Raspberry Pi with 64 bits, or a container), as root, as it installs what it
+# needs. Not on the Cardputer Zero: it has too little memory.
 #   packaging/build-all.sh OUT
 set -eu
 [ $# = 1 ] || { sed -n '3,5s/^# \{0,1\}//p' "$0"; exit 2; }
