@@ -26,7 +26,7 @@ chip_off() { # and its controller nobody's
 	! grep -qs /dev/uio /proc/[0-9]*/maps || { echo "a program still uses the Wi-Fi chip: end that first"; return 1; }
 	# (were it killed, its DMA can still be waiting, and would take the Wi-Fi's data)
 	radio=$(dirname "$(readlink -f "$0")")/elrs-radio
-	[ ! -x "$radio" ] || "$radio" --tidy
+	[ ! -x "$radio" ] || "$radio" --tidy || echo "what the last run left of its DMA is still there: restart the machine if the Wi-Fi does not come back" >&2
 	unload || return 1
 	for d in mmc-bcm2835 uio_pdrv_genirq; do [ ! -e $P/$d/$HOST ] || echo $HOST > $P/$d/unbind; done
 	pinctrl set $WL_ON op dl

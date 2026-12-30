@@ -475,7 +475,7 @@ std::array<uint16_t, 48> Cyw43Chip::tune(int) { return {}; }
 void Cyw43Chip::open() { _ops = 1; }
 void Cyw43Chip::close() { _ops = -1; }
 void Cyw43Chip::lost() { close(); }
-void Cyw43Chip::tidy() {}
+bool Cyw43Chip::tidy() { return true; }
 void Cyw43Chip::poke() {
   if (mem(kIoctlAt) == kIoctl || g_used)
     return;

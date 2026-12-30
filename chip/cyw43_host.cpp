@@ -17,6 +17,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -242,7 +243,7 @@ void Cyw43Host::data(bool write, int fn, uint32_t a, void *p, unsigned n, bool f
 namespace {
 constexpr int kChannel = 14;
 constexpr uint32_t kDmaPhys = 0x3f007000, kFifoBus = 0x7e300020, kDreq = 11; // (the controller's "dmas" in the device tree)
-constexpr uint32_t kActive = 1, kEnded = 2, kDmaReset = 1u << 31;
+constexpr uint32_t kActive = 1, kEnded = 2, kDmaError = 1u << 8, kDmaReset = 1u << 31;
 constexpr uint32_t kTi = 1u << 3 | 1u << 4 | 1u << 10 | kDreq << 16; // wait for each write; the target goes on; the source asks; who asks
 constexpr size_t kVcBytes = 65536, kVcData = 64;                      // (a control block is 32 bytes, at an address of 32)
 enum { kCs = 0, kCb = 1, kLen = 5 };                                  // the channel's registers, in words
@@ -265,34 +266,68 @@ uint32_t vc(int fd, uint32_t tag, std::initializer_list<uint32_t> in) { // a req
   uint32_t m[12] = {0, 0, tag, 12, static_cast<uint32_t>(4 * in.size())};
   std::copy(in.begin(), in.end(), m + 5);
   m[0] = sizeof m;
-  if (::ioctl(fd, _IOWR(100, 0, char *), m) < 0 || m[1] != 0x80000000)
+  if (::ioctl(fd, _IOWR(100, 0, char *), m) < 0 || m[1] != 0x80000000 || !(m[4] >> 31)) // (a tag it does not know comes back as it was)
     return 0;
   return m[5];
 }
+
+// Is any of that Linux's own memory? (Yes also when that cannot be told)
+bool linux_has(uint32_t at, uint32_t bytes) {
+  std::ifstream f("/proc/iomem");
+  bool any = false;
+  for (std::string l; std::getline(f, l);) {
+    unsigned long long a, b;
+    if (l.find("System RAM") == std::string::npos || std::sscanf(l.c_str(), "%llx-%llx", &a, &b) != 2 || !b)
+      continue;
+    any = true;
+    if (at <= b && at + bytes > a)
+      return true;
+  }
+  return !any;
+}
+
+// Has the kernel given the last of its channels, which is this one, to somebody? (One that is idle looks like nobody's in its registers)
+bool kernel_uses_last() {
+  int last = -1;
+  char yes = '1';
+  if (DIR *d = ::opendir("/sys/class/dma")) {
+    while (const dirent *e = ::readdir(d))
+      if (int n; std::sscanf(e->d_name, "dma0chan%d", &n) == 1 && n > last)
+        if (std::ifstream f("/sys/class/dma/" + std::string(e->d_name) + "/in_use"); f >> yes)
+          last = n;
+    ::closedir(d);
+  }
+  return last < 0 || yes != '0';
+}
 } // namespace
 
-// What a run left behind, however it ended: its transfer first, then its memory. Nothing, if there was none
-void Cyw43Host::tidy() {
-  uint32_t old = 0;
-  std::ifstream f{kHandle};
-  if (!(f >> old) || !old)
-    return;
+// What a run left behind, however it ended: its transfer first, then its memory. False: it is still there
+bool Cyw43Host::tidy() {
+  const int file = ::open(kHandle, O_RDWR | O_CLOEXEC);
+  if (file < 0)
+    return true;
+  bool ok = false;
   const int mem = ::open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC), box = ::open("/dev/vcio", O_RDWR | O_CLOEXEC);
   void *regs = mem < 0 ? MAP_FAILED : ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mem, kDmaPhys);
-  if (regs != MAP_FAILED && box >= 0) {
-    auto *d = static_cast<volatile uint32_t *>(regs) + 0x100 / 4 * kChannel;
-    d[kCs] = kDmaReset;
-    d[kCb] = 0; // (nobody's)
-    barrier();
-    vc(box, 0x3000e, {old}), vc(box, 0x3000f, {old});
-    ::unlink(kHandle);
+  if (regs != MAP_FAILED && box >= 0 && ::flock(file, LOCK_EX | LOCK_NB) == 0) { // (locked: by one that runs)
+    uint32_t old = 0;
+    if (::pread(file, &old, sizeof old, 0) == sizeof old && old) {
+      auto *d = static_cast<volatile uint32_t *>(regs) + 0x100 / 4 * kChannel;
+      d[kCs] = kDmaReset;
+      d[kCb] = 0;
+      barrier();
+    }
+    ::unlink(kHandle); // (first: its number can be somebody else's once it is free)
+    if (old)
+      vc(box, 0x3000e, {old}), vc(box, 0x3000f, {old});
+    ok = true;
   }
   if (regs != MAP_FAILED)
     ::munmap(regs, 4096);
-  if (mem >= 0)
-    ::close(mem);
-  if (box >= 0)
-    ::close(box);
+  for (const int f : {mem, box, file})
+    if (f >= 0)
+      ::close(f);
+  return ok;
 }
 
 void Cyw43Host::dma_open() {
@@ -300,31 +335,58 @@ void Cyw43Host::dma_open() {
   if (_dma || _by_hand || (want && *want == '0'))
     return;
   _by_hand = true; // (until all is there)
-  tidy();
+  const bool clear = tidy();
   const int mem = ::open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC), box = ::open("/dev/vcio", O_RDWR | O_CLOEXEC);
   void *regs = mem < 0 || box < 0 ? MAP_FAILED : ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mem, kDmaPhys);
-  const char *why = "no /dev/mem or /dev/vcio";
-  if (regs != MAP_FAILED) {
+  const char *why = !clear ? "what the last run left is still there" : "no /dev/mem or /dev/vcio";
+  if (clear && regs != MAP_FAILED) {
     auto *d = static_cast<volatile uint32_t *>(regs) + 0x100 / 4 * kChannel;
-    if (why = "its channel is somebody's"; !(d[kCs] & kActive) && !d[kCb]) {
+    why = "its channel is somebody's";
+    if (!(d[kCs] & kActive) && !d[kCb] && !kernel_uses_last()) {
       why = "no memory from the VideoCore";
-      const uint32_t handle = vc(box, 0x3000c, {kVcBytes, 4096, 4}); // (4: at an address that goes past the VideoCore's cache)
-      if (handle)
-        std::ofstream(kHandle) << handle << std::endl;
-      const uint32_t bus = handle ? vc(box, 0x3000d, {handle}) : 0;
-      void *m = bus ? ::mmap(nullptr, kVcBytes, PROT_READ | PROT_WRITE, MAP_SHARED, mem, bus & 0x3fffffff) : MAP_FAILED;
-      if (m != MAP_FAILED)
-        _vc = static_cast<volatile uint64_t *>(m), _vc_bus = bus, _dma = d, _by_hand = false;
+      // (the file is there, and this process's as long as it lives, before anything is asked for: tidy() needs what stands in it)
+      const int file = ::open(kHandle, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+      const bool mine = file >= 0 && ::flock(file, LOCK_EX | LOCK_NB) == 0;
+      const uint32_t handle = mine ? vc(box, 0x3000c, {kVcBytes, 4096, 4}) : 0; // (4: at an address that goes past the VideoCore's cache)
+      const bool written = handle && ::pwrite(file, &handle, sizeof handle, 0) == sizeof handle;
+      const uint32_t bus = written ? vc(box, 0x3000d, {handle}) : 0, at = bus & 0x3fffffff;
+      void *m = MAP_FAILED;
+      if (bus && !(at & 4095) && !linux_has(at, kVcBytes))
+        m = ::mmap(nullptr, kVcBytes, PROT_READ | PROT_WRITE, MAP_SHARED, mem, at);
+      if (m != MAP_FAILED) {
+        _vc = static_cast<volatile uint64_t *>(m), _vc_bus = bus, _dma = d, _by_hand = false; // (the file stays open)
+      } else {
+        if (mine)
+          ::unlink(kHandle);
+        if (handle)
+          vc(box, 0x3000e, {handle}), vc(box, 0x3000f, {handle});
+        if (file >= 0)
+          ::close(file);
+      }
     }
-    if (!_dma)
-      ::munmap(regs, 4096);
   }
+  if (!_dma && regs != MAP_FAILED)
+    ::munmap(regs, 4096);
   if (mem >= 0)
     ::close(mem);
   if (box >= 0)
     ::close(box);
   if (_by_hand)
     std::fprintf(stderr, "the chip is read by hand, which takes more of the CPU: %s\n", why);
+}
+
+void Cyw43Host::by_hand(const char *why) {
+  _dma = nullptr, _by_hand = true;
+  std::fprintf(stderr, "the chip is read by hand from here on, which takes more of the CPU: %s\n", why);
+}
+
+// Still this one's? (Given to somebody meanwhile, it holds their block)
+bool Cyw43Host::dma_ours() {
+  if (!_dma)
+    return false;
+  if (const uint32_t cb = _dma[kCb]; cb && cb != _vc_bus)
+    return by_hand("its DMA channel is somebody's now"), false;
+  return true;
 }
 
 // As data() reads blocks of function 1, but the DMA empties the controller's buffer, and this thread sleeps meanwhile
@@ -355,13 +417,17 @@ void Cyw43Host::dma_read(uint32_t a, void *p, unsigned n) {
   // Asleep for as long as the card's lines take (17.2 MB/s). To wake up late costs nothing: the ring has room for 13 ms at least
   const timespec ts{0, static_cast<long>(n / 17.2e6 * 1e9)};
   ::clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, nullptr);
+  const auto stopped = [&](const char *how) {
+    const std::string left = std::to_string(_dma[kLen]);
+    if (!(rd(kInt) & kErr)) // (else it was the card, and the DMA is as good as before)
+      by_hand(how);
+    broken(1, "data by DMA: " + left + " bytes left");
+  };
   for (unsigned spin = 0; _dma[kCs] & kActive; spin++)
-    if (spin % 16 == 15)
-      if (const uint32_t i = rd(kInt); (i & kErr) || now_s() - t > .2) {
-        const uint32_t left = _dma[kLen];
-        _dma = nullptr, _by_hand = true;
-        broken(1, "data by DMA, " + std::to_string(left) + " bytes left");
-      }
+    if (spin % 16 == 15 && ((rd(kInt) & kErr) || now_s() - t > .2))
+      stopped("a transfer by DMA does not end");
+  if ((_dma[kCs] & kDmaError) || _dma[kLen])
+    stopped("a transfer by DMA fails");
   for (const double e = now_s() + .2; !(rd(kInt) & (kDataDone | kErr)) && now_s() < e;) {
   }
   if (const uint32_t i = rd(kInt); (i & kErr) || !(i & kDataDone))
@@ -404,7 +470,7 @@ void Cyw43Host::memory(bool write, uint32_t a, void *p, size_t n) {
     const size_t left = 0x8000 - (a & 0x7fff), most = std::min({n, left, size_t{16384}});
     const size_t k = most > kBlock ? most / kBlock * kBlock : most;
     window(a);
-    if (!write && _dma && k >= 1024)
+    if (!write && k >= 1024 && dma_ours())
       dma_read((a & 0x7fff) | kWord, b, static_cast<unsigned>(k));
     else
       data(write, 1, (a & 0x7fff) | kWord, b, static_cast<unsigned>(k));
@@ -472,8 +538,11 @@ void Cyw43Host::firmware() {
   memory(true, kRam - static_cast<uint32_t>(nv.size()), nv.data(), nv.size());
   std::vector<uint8_t> back(code.size());
   memory(false, 0, back.data(), back.size());
-  if (back != code)
+  if (back != code) {
+    if (_dma)
+      by_hand("what came by DMA was not what is there");
     fail("its firmware does not arrive");
+  }
   put32(kSdioCore + 0x20, ~0u); // no old interrupts
   core_on(kArm);                // it runs
   io(true, 1, kClockCsr, 0x10); // the fast clock

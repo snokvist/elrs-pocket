@@ -891,7 +891,7 @@ int main(int argc, char **argv) {
     if (a == "--wanted")
       return wanted() ? 0 : 1;
     else if (a == "--tidy") // (for sdr-down.sh)
-      return wsdr::Cyw43Chip::tidy(), 0;
+      return wsdr::Cyw43Chip::tidy() ? 0 : 1;
     else if (a == "--dry")
       g_dry = true;
     else if (a == "--usb" && i + 1 < argc)

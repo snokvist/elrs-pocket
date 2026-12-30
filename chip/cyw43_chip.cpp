@@ -174,7 +174,7 @@ void Cyw43Chip::put(uint32_t addr, const void *data, size_t bytes) {
   }
 }
 
-void Cyw43Chip::tidy() { Cyw43Host::tidy(); }
+bool Cyw43Chip::tidy() { return Cyw43Host::tidy(); }
 
 void Cyw43Chip::lost() {
   close();

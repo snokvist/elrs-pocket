@@ -43,7 +43,7 @@ public:
   void rest(int us); // in one's turn: lets others have it so long
   void poke();                                                      // a request to the firmware whose answer nobody waits for
   std::string version();
-  static void tidy(); // what a run left behind that was killed (its DMA). Before the chip is given back to the Wi-Fi
+  static bool tidy(); // what a run left behind that was killed (its DMA); false: it is still there. Before the chip is given back to the Wi-Fi
   static std::vector<uint8_t> installed(const std::string &end); // the Wi-Fi firmware's file with that end
 
 private:
@@ -64,6 +64,8 @@ private:
   uint32_t _vc_bus = 0;
   bool _by_hand = false; // there is no DMA to be had
   void dma_open();
+  bool dma_ours();
+  void by_hand(const char *why);
   void dma_read(uint32_t a, void *p, unsigned n);
   void map();
   uint32_t rd(int a) const { return _r[a / 4]; }
