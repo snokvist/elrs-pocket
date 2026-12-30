@@ -992,6 +992,11 @@ static void test_service() {
   CHECK(got.rfind("phrase one\nkeys 0 ", 0) == 0 && got.find("keys 19999 ") == std::string::npos && ends(" 512 0 512 0\nmode tx\nrate 50\n"));
   r.tell("keys 7 512 0 512 0"), take();
   CHECK(ends("\nrate 50\nkeys 7 512 0 512 0\n"));
+  const std::string big = "phrase " + std::string(700000, 'x'); // (goes in pieces)
+  got.clear(), r.tell(big), r.tell("mode off");
+  for (int i = 0; i < 100 && !ends("\nmode off\n"); i++)
+    take();
+  CHECK(got == big + "\nmode off\n");
   CHECK(::write(c, "state searching\n", 16) == 16);
   r.update();
   CHECK(r.state == "searching" && r.error.empty());
@@ -1141,6 +1146,19 @@ static void test_app() {
   };
   app::Canvas c(app::kScreenW, app::kScreenH);
   const auto key = [&](app::App &a, int code) { a.key({code, 0, false}, c); };
+  { // The radio's service is not there: that is said, on both pages, and Enter tries again
+    std::ofstream(set) << "phrase one\nsource usb\nuart 0\nsound 0\n";
+    app::App a(d + "/no-socket", d, "");
+    app::Input in;
+    a.begin(), a.step(in, 0.005);
+    CHECK(a.trouble().find("does not run") != std::string::npos);
+    key(a, KEY_TAB), a.step(in, 0.005);
+    CHECK(a.trouble().find("does not run") != std::string::npos);
+    script(d + "/no-socket", "echo 'state off'; while read -r l; do :; done\n");
+    key(a, KEY_ENTER), a.step(in, 0.005);
+    CHECK(a.trouble().empty());
+    ::unlink((d + "/no-socket").c_str());
+  }
   // Settings from before there were rates, and one that is none
   for (const char *more : {"", "rate 200\ntop 1\n"}) {
     std::ofstream(set) << "phrase one\nsource usb\nuart 0\nbaud 115200\nstages 4\n" << more;

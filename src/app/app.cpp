@@ -156,8 +156,9 @@ void App::changed() {
 void App::go(Page p) {
   _page = p, _keys.reset(), _speaker.quiet(false); // (what still waits to be said is about the other page)
   if (!_radio.running())
-    _radio.start(_command), orders();
-  _radio.error.clear();
+    _radio.start(_command), orders(); // (that can fail at once: its error is to be seen)
+  else
+    _radio.error.clear();
   _radio.tell(p == Page::Rx ? "mode rx" : "mode off"); // it transmits when it is told to, never by itself
 }
 

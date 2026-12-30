@@ -24,6 +24,8 @@ jobs:
         with:
           fetch-depth: 0 # (the version names the commit, or the tag)
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: grep -q "^project(elrs_pocket VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt || { echo 'the tag is not the version in CMakeLists.txt'; exit 1; }
       - run: packaging/build-all.sh out
       - uses: actions/upload-artifact@v4
         with:

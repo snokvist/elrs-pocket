@@ -3,12 +3,15 @@
 # The package for the board: OUT/elrs-pocket_arm64.deb
 #   package.sh BUILD OUT      BUILD: where cmake built for the board. The driver: chip/driver/build.sh first (docs/build.md)
 set -eu
+export TZ=UTC
 [ $# = 2 ] || { sed -n '3,4s/^# \{0,1\}//p' "$0"; exit 2; }
 r=$(cd "$(dirname "$0")/.." && pwd)
 v=$(sed -n 's/^project(elrs_pocket VERSION \([0-9.]*\).*/\1/p' "$r/CMakeLists.txt")
 # A build that is not a release's own commit says so, and is older than the release for apt
 c=$(git -C "$r" describe --tags --exact-match --match "v$v" 2>/dev/null) || c=
-[ -z "$c" ] || [ -n "$(git -C "$r" status --porcelain 2>/dev/null)" ] && v="$v~$(git -C "$r" log -1 --format=%cd.%h --date=format:%Y%m%d%H%M%S 2>/dev/null || echo source)"
+[ -z "$c" ] || [ -n "$(git -C "$r" status --porcelain 2>/dev/null)" ] && v="$v~$(git -C "$r" log -1 --format=%cd.%h --date=format-local:%Y%m%d%H%M%S 2>/dev/null || echo source)"
+SOURCE_DATE_EPOCH=$(git -C "$r" log -1 --format=%ct 2>/dev/null || date +%s)
+export SOURCE_DATE_EPOCH
 mkdir -p "$2"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT

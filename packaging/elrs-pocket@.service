@@ -9,7 +9,8 @@ StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 # To stop it is to end the radio program; the script then gives the Wi-Fi back, and must not be killed before. Again and again, as
-# the radio may only be about to start. (The script and what it runs ignore SIGTERM)
-ExecStop=/bin/sh -c 'while kill -0 $MAINPID 2>/dev/null; do pkill -TERM -P $MAINPID -x elrs-radio; sleep .2; done'
+# the radio may only be about to start. (The script and what it runs ignore SIGTERM.) After 10 s without asking: it can hang on an app that
+# does not read any more. The chip then ends a transmission by itself
+ExecStop=/bin/sh -c 'n=0; while kill -0 $MAINPID 2>/dev/null; do s=TERM; [ $$n -lt 50 ] || s=KILL; pkill -$$s -P $MAINPID -x elrs-radio; n=$$((n+1)); sleep .2; done'
 KillMode=control-group
 TimeoutStopSec=90

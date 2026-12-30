@@ -10,7 +10,7 @@ elrs-pocket (the launcher's user)  --lines-->  elrs-radio.sh (root)  ->  elrs-ra
 
 - **The app** has no rights of its own. It connects to `/run/elrs-pocket.sock`; systemd then starts `elrs-radio.sh` as root (`elrs-pocket.socket`, `elrs-pocket@.service`). Whoever is in the
   group `plugdev` may connect. When the app is left, or killed, the connection ends, and with it the radio.
-- **The script** switches the chip from Wi-Fi to radio, makes the serial port on USB, runs `elrs-radio`, and puts everything back, however that ended.
+- **The script** switches the chip from Wi-Fi to radio, makes the serial port on USB, runs `elrs-radio`, and puts everything back, however that ended. Should `elrs-radio` hang when the service is stopped, it is killed after 10 s: the chip then ends a transmission by itself.
 - **`elrs-radio`** can do without the app: `src/radio/main.cpp` lists what it takes and says.
 
 ## The chip

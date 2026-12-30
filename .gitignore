@@ -1,3 +1,4 @@
 build*/
+/out/
 chip/driver/build/
 __pycache__/
