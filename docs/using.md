@@ -114,7 +114,7 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 
 | The page says | |
 |---|---|
-| "another firmware is installed than the one this was made for (7.95.75)" | an update has changed the Wi-Fi's firmware. It needs another release. The Wi-Fi comes back when you leave |
+| "the installed firmware is ..; this needs 7.95.75" | an update has changed the Wi-Fi's firmware. Look for a newer release of elrs-pocket. The Wi-Fi comes back when you leave |
 | "The radio's service does not run" | restart the board. If that does not help, install the package again |
 | "This user may not use the radio" | put the user in the group: `sudo adduser NAME plugdev`, then restart |
 | "the Wi-Fi chip is in use by wsdr-pocket" | leave that app first |

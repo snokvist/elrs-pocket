@@ -59,12 +59,17 @@ std::vector<uint8_t> installed_file(const std::string &end) {
 void faster(std::vector<uint8_t> &b) {
   // First, is it the one? The programs for the chip have addresses of just this build in them; it says at its end which it is
   static const std::string kBuild = "Version: 7.95.75 (0a0104c CY) CRC: 16c9d604 ";
-  if (std::search(b.begin(), b.end(), kBuild.begin(), kBuild.end()) == b.end())
-    fail("another firmware is installed than the one this was made for (7.95.75)");
+  static const std::string kOther = "; this needs 7.95.75 (0a0104c). Look for a newer elrs-pocket";
+  if (std::search(b.begin(), b.end(), kBuild.begin(), kBuild.end()) == b.end()) {
+    std::string is = "of a version it does not say";
+    if (const auto at = std::find_end(b.begin(), b.end(), kBuild.begin(), kBuild.begin() + 9); at != b.end()) // ("Version: 7.95.75 (0a0104c CY) CRC: ..")
+      is = std::string(at + 9, std::find_if(at + 9, at + std::min<long>(40, b.end() - at), [](uint8_t c) { return c < ' ' || c > '~' || c == ')'; }));
+    fail("the installed firmware is " + is + (is.find('(') == std::string::npos ? "" : ")") + kOther);
+  }
   static constexpr uint8_t kEntry[12] = {0x31, 0x04, 0x00, 0x00, 0x8c, 0x2e, 0xba, 0x00, 0x04, 0x04, 0x04, 0x04};
   const auto at = std::search(b.begin(), b.end(), std::begin(kEntry), std::end(kEntry));
   if (at == b.end() || std::search(at + 1, b.end(), std::begin(kEntry), std::end(kEntry)) != b.end())
-    fail("another firmware is installed than the one this was made for (7.95.75)");
+    fail("the installed firmware is not as it was" + kOther);
   at[8] = at[9] = 2;
 }
 

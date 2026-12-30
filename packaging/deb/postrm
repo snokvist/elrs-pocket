@@ -1,3 +1,5 @@
 #!/bin/sh
 set -e
+# (not at a removal: whether it is on is the user's, and stays for the next installation, which would take it for an update)
+[ "$1" != purge ] || rm -f /etc/systemd/system/sockets.target.wants/elrs-pocket.socket
 [ ! -d /run/systemd/system ] || systemctl daemon-reload || true

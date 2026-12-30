@@ -34,7 +34,7 @@ packaging/package.sh build-arm64 out
 
 ## The kernel and the firmware
 
-- **Nothing is built for a kernel.** It needs `uio_pdrv_genirq`, `/dev/mem` and `/dev/vcio`, which Raspberry Pi's kernel has. Tried with `6.18.39+rpt-rpi-v8` only.
+- **Nothing is built for a kernel.** It needs `uio_pdrv_genirq`, and for DMA `/dev/mem` and `/dev/vcio`. Raspberry Pi's kernel has them. Tried with `6.18.39+rpt-rpi-v8` only.
 - **The Wi-Fi firmware has to be 7.95.75:** the programs on the chip use its addresses. It is not in the package; the installed one is used. For another version these have to be found anew.
 
 ## The programs on the chip

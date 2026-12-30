@@ -5,4 +5,3 @@ if [ -d /run/systemd/system ]; then
 	systemctl stop elrs-pocket.socket || true
 	systemctl stop 'elrs-pocket@*.service' || true
 fi
-[ "$1" != remove ] || systemctl disable --quiet elrs-pocket.socket || true
