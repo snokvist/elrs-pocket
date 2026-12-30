@@ -49,7 +49,7 @@ public:
   bool usb_in = false, uart_in = false;
 
   // What the page says of the top connector: " TOP" while its 5 V are on or going to be, " no TOP" if they are wanted and not there, else ""
-  const char *top_words(bool want) const { return top == "on" || (want ? top.empty() || top == "off" : top == "failed") ? " TOP" : want ? " no TOP" : ""; }
+  const char *top_words(bool want) const { return top == "on" || (want ? (top.empty() && running()) || top == "off" : top == "failed") ? " TOP" : want ? " no TOP" : ""; }
   // The page's words for these. It comes every few seconds: after 20 s it is no news any more, after a minute it is gone ("")
   struct Said {
     std::string text;

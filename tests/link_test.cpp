@@ -645,7 +645,7 @@ static void test_top() { // the top connector's 5 V: only when it is wanted and 
     CHECK((r.usb == "idle") == !line.empty() && r.usb_in == !line.empty());
     CHECK(r.top_words(true) == wanted && r.top_words(false) == not_wanted);
     r.stop();
-    CHECK(r.top.empty() && r.top_words(false) == std::string());
+    CHECK(r.top.empty() && r.top_words(false) == std::string() && r.top_words(true) == std::string(" no TOP"));
     std::filesystem::remove_all(dir);
   }
   ::unlink(say.c_str());
@@ -822,7 +822,7 @@ static void test_app() {
         n++;
       return n;
     };
-    key(a, KEY_E), key(a, KEY_E), pass(4); // (at once: nobody can have read what it says)
+    key(a, KEY_E), a.step(in, 0.1), key(a, KEY_E), pass(4); // (nearly at once: nobody can have read what it says)
     key(a, KEY_E), pass(1), key(a, KEY_M), key(a, KEY_M), key(a, KEY_E), pass(4); // (another key between them)
     key(a, KEY_E), pass(1); // (too late: that is a first time again)
     CHECK(ons() == 0);

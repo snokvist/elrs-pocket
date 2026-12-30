@@ -124,7 +124,7 @@ void Ports::supply() {
   const bool want = _want, now = want != _wanted;
   if (_over || (!now && now_s() - _seen < 1))
     return;
-  if (now && want && !_supplied && !is_on(_supply))
+  if (now && want && !is_on(_supply))
     _supplied = true, put(_supply, true); // (once: whoever switches it off after that has a reason)
   else if (!want && _supplied && put(_supply, false)) // (if not, again in a second)
     _supplied = false;
