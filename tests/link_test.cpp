@@ -395,7 +395,12 @@ static void test_arming() { // one damaged packet that passes its CRC by chance 
     for (int i = 0; i < 16; i++) // (forgotten: the next one is the first again, and arms with the second as any other)
       give(false);
     CHECK(run("Ad") == "-d");
-    un.forget(), n = 0, give(true), un.forget();
+    un.forget(), n = 0, give(true), un.forget(), n = 0, give(true); // (held anew: with the link before it is forgotten, and none of the switches is known)
+    int late = 0;
+    while (!give(false))
+      late++;
+    CHECK(late > 5);
+    un.forget();
     int calm = 0, armed = 0;
     for (n = 0; !give(false);)
       calm++;
@@ -498,6 +503,17 @@ static void test_anew() {
       };
       CHECK(give(1) && !give(2) && give(14) && !give(1) && give(2) && !give(0)); // (each one turns it)
     }
+static void test_arming_ratio() { // "wide" switches when every fourth packet is telemetry: the held one's switch has six bits as any other's, and the seventh is not its own
+  const uint16_t seed = link_seed(uid_of_phrase("cardputer bench a"));
+  Unpacker un;
+  crsf::Channels out;
+  for (int n = 0; n < 34; n++) {
+    uint8_t b[kBytes] = {0};
+    b[6] = static_cast<uint8_t>((n >= 32) << 7 | 64 | 21); // (telemetry's bit, and a third of the way)
+    set_crc(b, static_cast<uint16_t>(seed ^ (n % 4 + 1) << 8));
+    CHECK(un.packet(b, static_cast<uint8_t>(n), 4, seed, out) == (n >= 6 && n != 32));
+  }
+  CHECK(out[4] == crsf::kHigh && out[5] == 191 + 21 * 1601 / 63 && out[6] == out[5]); // (numbers 32 and 33: AUX2 and AUX3)
 }
 
 static void test_pieces() { // what the flight controller says, out of the receiver's answers
@@ -1335,7 +1351,7 @@ static void test_heard() {
 
 int main() {
   std::signal(SIGPIPE, SIG_IGN); // (as the app has it)
-  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_arming(), test_version4(), test_anew(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
+  test_crsf(), test_packets(), test_rates(), test_full(), test_wide(), test_arming(), test_arming_ratio(), test_version4(), test_anew(), test_pieces(), test_answers(), test_said(), test_ports(), test_top(), test_keys(), test_ear(), test_app(), test_heard();
   std::puts(g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }
