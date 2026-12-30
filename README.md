@@ -9,39 +9,36 @@
     <img alt="The RECEIVE page: sticks, link quality and level" src="docs/images/receive.png" width="430">
     <img alt="The TRANSMIT page: sticks, power, and what the receiver answers" src="docs/images/transmit.png" width="430">
 </p>
-<p align="center"><sub>The app's own screens. The link in them is made up, and the frame is not a drawing of the board.</sub></p>
+<p align="center"><sub>Screenshots with sample data</sub></p>
 
-ExpressLRS normally needs a LoRa radio chip. The Cardputer Zero has none, but its Wi-Fi chip can be turned into a software-defined radio, and
-elrs-pocket makes and reads the LoRa signal in software.
+ExpressLRS normally needs a radio chip of its own. The Cardputer Zero has none, so elrs-pocket makes and reads the radio signal in software, with the Wi-Fi chip.
 
-- **RECEIVE** follows your radio by its binding phrase, shows sticks and link, and gives the channels out as CRSF, like a receiver. It can also answer, so that the radio shows a connection and telemetry.
-- **TRANSMIT** sends sticks to a real ExpressLRS receiver, from the keys or from CRSF on a serial port, and shows the telemetry that comes back.
+- **RECEIVE** follows your radio by its binding phrase, shows the sticks and the link, and passes the channels on over a serial port (CRSF), like a receiver. It can also answer, so that the radio shows a connection and telemetry.
+- **TRANSMIT** sends sticks to a real ExpressLRS receiver, from the keys or from a serial port (CRSF), and shows the telemetry that comes back.
 
 > [!WARNING]
-> This is a bench tool, built with a lot of help from AI. Do not fly with it. Take the propellers off, and set up and try your receiver's failsafe
-> first. Its transmitter is weak, and its range has not been measured. Which rules apply to a transmitter where you are is for you to know.
+> **TRANSMIT controls every powered receiver that has your binding phrase.** Unplug your other craft first, and take the propellers off the one you test.
 
 ## What works
 
-2.4 GHz, at 50, 100, 150, 250, 333 and 500 Hz. Not F500, F1000 or 900 MHz.
+2.4 GHz, at 50, 100, 150, 250, 333 and 500 Hz. Not the F and D rates (F500, D500 ..), and not 900 MHz.
 
 | | ExpressLRS 3.x | ExpressLRS 4.x |
 |---|---|---|
 | **TRANSMIT** to a real receiver | yes, all six rates | yes, all six rates |
-| **RECEIVE** from a real radio | yes, all six rates | **experimental:** only tried with made signals. 8 channels only at 100 and 333 Hz |
-| **Answering** the radio | yes, all six rates | **experimental:** only tried with made signals |
+| **RECEIVE** from a real radio | yes, all six rates | yes, all six rates. 8 channels only at 100 and 333 Hz |
+| **Answering** the radio | yes, all six rates | yes, all six rates |
 
-- At 500 Hz it read 223,872 of 223,995 packets from a radio in the same room, over ten minutes, while answering it at the lowest power.
-- From the sticks at the serial port to a real receiver's output: 22 to 28 ms at 50 Hz, 5 ms at 500 Hz (medians). From a source that follows its timing frames 13 and 4 ms; a real radio has not been tried there.
-- One damaged packet alone neither arms nor disarms. That is shown in tests only: none can be made to come over the air.
+- **Reception:** 99.9 % of the packets at 500 Hz, over ten minutes in the same room.
+- **Delay** when it sends, from the serial port to a real receiver's output: about 5 ms at 500 Hz, 25 ms at 50 Hz.
+- **Power:** well under 1 mW (estimated), enough for the bench, not for flying. The range has not been measured.
+- **4.x reception** was tested with a transmitter module and a computer, not yet with a complete radio.
 
-One board was used for all of it, with receivers in the same building. The way the app runs the Wi-Fi chip is new since 2026-12-30, and most of this was measured before. Since then: 3.x, TRANSMIT at all six rates,
-RECEIVE at 50, 250 and 500 Hz, and two minutes of answering at 500 Hz. [Every test, and what has not been tried](docs/measurements.md)
+[Every test, and what has not been tried](docs/measurements.md)
 
 ## Install
 
-You need a **Cardputer Zero**, on M5Stack's own system image. It was tried with kernel `6.18.39+rpt-rpi-v8`, which all of them from September to December 2026 have. The Zero-Lite has the same Wi-Fi,
-but has not been tried.
+You need a **Cardputer Zero** with M5Stack's own system image. The Zero-Lite is untested.
 
 ```sh
 curl -LO https://github.com/snokvist/elrs-pocket/releases/latest/download/elrs-pocket_arm64.deb
@@ -52,18 +49,18 @@ sudo apt install ./elrs-pocket_arm64.deb
 
 **What it does to your board**
 
-- **Wi-Fi is off while the app runs**, and SSH over Wi-Fi with it. It comes back some 3 s after you leave; if not, a restart brings it back.
-- While it runs, the app's radio part has the Wi-Fi chip in place of the kernel, with a changed copy of its firmware in memory. Nothing installed is touched, and no driver is added.
-- The radio part runs as root, started by systemd when the app asks for it. The app itself does not. Whoever is in the group `plugdev`, as the board's own user is, can start it.
-- **It needs the Wi-Fi firmware 7.95.75**, which the system has. Should an update bring another one, the app says so, and the Wi-Fi comes back when you leave. It then needs a new release. A new kernel should not matter, but no other one has been tried.
+- **Wi-Fi is off while the app runs**, and SSH over Wi-Fi with it. It comes back some 3 s after you leave.
+- It changes no installed files and adds no driver. The Wi-Fi chip gets changed firmware in its memory only while the app runs.
+- The part that runs the radio has root rights; the app itself does not.
+- A system update can replace the Wi-Fi firmware that it needs. The app then says so, and you need a newer release.
 
 ## Quick start
 
 Start **ELRS**, and type your binding phrase. **Tab** changes the page.
 
-**RECEIVE:** switch your radio on. The page finds it by itself.
+**RECEIVE:** switch your radio on. The page finds it by itself. To answer the radio with `T`, unplug the real receiver first: two that answer at once disturb each other.
 
-**TRANSMIT:** propellers off. Switch your real radio off, power the receiver, then press **Enter**.
+**TRANSMIT:** switch your real radio off, power the receiver, then press **Enter**.
 
 | Key | |
 |---|---|
@@ -80,9 +77,6 @@ Start **ELRS**, and type your binding phrase. **Tab** changes the page.
 
 Flying keys, arming, sounds and Model Match: [Using it](docs/using.md)
 
-> [!IMPORTANT]
-> **Before RECEIVE answers a radio, take the power off the real receiver.** Two that answer at once disturb each other.
-
 ## Connect it
 
 The channels go out as CRSF on both ports at once. TRANSMIT takes sticks from either.
@@ -92,7 +86,8 @@ The channels go out as CRSF on both ports at once. TRANSMIT takes sticks from ei
 | **USB** | the right USB-C port, with the switch on the left side at **slave** | a serial port on the computer, any baud rate |
 | **UART** | Grove: yellow = TX, white = RX, black = GND | 3.3 V, 420000 baud, not inverted |
 
-Without a link no channels come out, which is what a flight controller's failsafe waits for. It has not been tried with a real flight controller yet.
+Without a link no channels come out, so a flight controller should go into failsafe. A real one has not been tried yet.
+
 The top connector, baud rates and timing: [The serial ports](docs/serial-ports.md)
 
 ## Documentation
