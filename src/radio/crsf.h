@@ -19,7 +19,7 @@ inline Channels at_rest() { // sticks in the middle, throttle at the bottom, all
 }
 
 struct Link {
-  int dbm = -120, quality = 0, rate_hz = 0;
+  int dbm = -120, quality = 0, rate_hz = 0, ota = 3; // ota: ExpressLRS's version, 3 or 4: they number the rates each their own way
 };
 using Frame = std::vector<uint8_t>;
 Frame channels_frame(const Channels &c); // 26 bytes, type 0x16
@@ -27,7 +27,7 @@ Frame link_frame(const Link &l);         // type 0x14: what a receiver tells a f
 // The same as a module tells it to the radio: the way up as the receiver has it, in its answers, and the way down as they come in here
 struct Both {
   int dbm1 = 0, dbm2 = 0, quality = 0, snr = 0, antenna = 0; // up. dbm2: 0 with one antenna; snr: dB
-  int rate_hz = 0;
+  int rate_hz = 0, ota = 3;
   int down_dbm = 0, down_quality = 0;
   bool fits = true; // the receiver takes us for its model's radio. If not it hears us, and hands nothing on
 };

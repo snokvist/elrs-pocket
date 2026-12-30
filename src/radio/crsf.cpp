@@ -33,14 +33,16 @@ Frame channels_frame(const Channels &c) {
   return frame(0x16, p);
 }
 
-static uint8_t number(int rate_hz) { // ExpressLRS's, for its rates (100 and 333: the "Full" ones)
+static uint8_t number(int rate_hz, int ota) { // ExpressLRS's, for its rates (100 and 333: the "Full" ones)
+  if (ota == 4)
+    return rate_hz == 50 ? 21 : rate_hz == 100 ? 23 : rate_hz == 150 ? 24 : rate_hz == 250 ? 27 : rate_hz == 333 ? 28 : rate_hz == 500 ? 29 : 0;
   return rate_hz == 50 ? 2 : rate_hz == 100 ? 4 : rate_hz == 150 ? 5 : rate_hz == 250 ? 7 : rate_hz == 333 ? 8 : rate_hz == 500 ? 9 : 0;
 }
 
 Frame link_frame(const Link &l) {
   const uint8_t rssi = static_cast<uint8_t>(std::clamp(-l.dbm, 0, 255)), q = static_cast<uint8_t>(std::clamp(l.quality, 0, 100));
   // up: rssi 1, rssi 2, quality, snr (not known: 0), antenna, mode, power (not known: 0); down: none, there is no way back
-  return frame(0x14, {rssi, 0, q, 0, 0, number(l.rate_hz), 0, 0, 0, 0});
+  return frame(0x14, {rssi, 0, q, 0, 0, number(l.rate_hz, l.ota), 0, 0, 0, 0});
 }
 
 Frame link_frame(const Both &l) {
@@ -48,7 +50,7 @@ Frame link_frame(const Both &l) {
   const auto level = [](int dbm) { return static_cast<uint8_t>(static_cast<int8_t>(std::clamp(dbm, -128, 0))); };
   const auto percent = [](int q) { return static_cast<uint8_t>(std::clamp(q, 0, 100)); };
   // (power up and snr down are not known: 0)
-  return frame(0x14, {level(l.dbm1), level(l.dbm2), percent(l.quality), static_cast<uint8_t>(static_cast<int8_t>(std::clamp(l.snr, -128, 127))), static_cast<uint8_t>(l.antenna), number(l.rate_hz), 0,
+  return frame(0x14, {level(l.dbm1), level(l.dbm2), percent(l.quality), static_cast<uint8_t>(static_cast<int8_t>(std::clamp(l.snr, -128, 127))), static_cast<uint8_t>(l.antenna), number(l.rate_hz, l.ota), 0,
                       level(l.down_dbm), percent(l.down_quality), 0},
                kRadio);
 }

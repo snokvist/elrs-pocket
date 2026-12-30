@@ -8,7 +8,7 @@ The M5Stack Cardputer Zero as an **ExpressLRS receiver and transmitter**, by its
 - On both pages the channels go out on **two serial ports at once**: the right USB-C port, where a computer sees a serial port, and the UART on
   the Grove port. (When sticks come in by one of them, they go out by the other only.)
 
-It needs nothing but the board: no wsdr-pocket, no waybeam-sdr. ExpressLRS 3.x, 2.4 GHz: it sends and receives at **50, 100, 150, 250,
+It needs nothing but the board: no wsdr-pocket, no waybeam-sdr. ExpressLRS **3.x or 4.x** (key X), 2.4 GHz: it sends and receives at **50, 100, 150, 250,
 333 and 500 Hz**. (100 and 333 are its "Full" rates: 8 channels with 10 bits and AUX1 in every packet.)
 
 **It is a bench tool.** The transmitter is weak (estimated: -18 dBm at 2/8, -6 dBm at 8/8), and was tried with one receiver in one
@@ -24,6 +24,7 @@ The board has no Wi-Fi while the app runs; it comes back some 5 s after. The fir
 | P | another phrase |
 | U, B | the UART on or off; its baud rate (420000, 400000, 115200, 921600) |
 | E E | the UART on the top connector as well. **This puts 5 V on that connector's pin 6.** Off at first, and kept until E, once, or U switches it off |
+| X | ExpressLRS 3.x or 4.x, for both pages: the two do not hear each other. 3.x at first |
 | M | sounds on or off, while it sends too |
 | Esc Esc | leave |
 | A | RECEIVE, when the radio's Model Match is on: accept this model's sticks, or no more |
@@ -57,6 +58,15 @@ With it on, the radio says which model its sticks are for, and a receiver that i
 - **TRANSMIT** sends as with Model Match off. A receiver that has been set to a model hears that, and hands nothing on: "heard OTHER MODEL". Switch Model Match off in the
   radio's ExpressLRS menu while that receiver is connected to it: this takes the number out of the receiver.
 
+## ExpressLRS 4.x
+
+The same rates on the same radio signal; the packets are others: another sync channel and hop order, the packet's number in its checksum, other sync packets and telemetry.
+
+- **"Armed" is a bit of its own.** TRANSMIT sets it by AUX1, as a radio does that has no other arming switch set. At 100 and 333 Hz AUX1 goes as a channel as well.
+- RECEIVE hands AUX1 on as the packets have it, and "armed" on channel 14, as a real receiver does. A radio can take it from another switch: the page and the sounds go by AUX1 alone. On a
+  link with 16 channels it is not said.
+- AUX2 to AUX8 have 64 steps with "wide" switches.
+
 ## Sounds
 
 As with a radio in the hands, by the board's own speaker (its volume: the board's settings). The words are EdgeTX's own.
@@ -84,7 +94,7 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 - What the radio sends to its receiver (a setting from its menu, say) is confirmed, and nothing is done with it. Unconfirmed, the radio would repeat it in every second packet.
 - What a flight controller says at one of the serial ports (battery, GPS, flight mode) goes to the radio, some seconds old at the usual telemetry ratios.
 - It answers only in the slots the radio leaves free ("250 Hz, 1:64" on the page; "never": telemetry is off in the radio), only while it hears it, and never for a model that has not
-  been accepted. ExpressLRS 3.x only.
+  been accepted.
 - For an answer the chip stops listening for its length and some 0.6 ms more. The packets before and after it are not lost by that.
 - It stops by itself when the chip is too hot, until it has cooled down, and for good when its program finds that a packet did not end as it should; the chip's own watchdog is behind that.
 

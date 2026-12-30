@@ -63,6 +63,8 @@ void Settings::load() {
       uart_baud = n;
     else if (k == "stages" && (n == 1 || n == 2 || n == 4 || n == 8))
       stages = n;
+    else if (k == "version" && (n == 3 || n == 4))
+      version = n;
     else if (k == "rate" && std::find(std::begin(kRates), std::end(kRates), n) != std::end(kRates))
       rate = n;
   }
@@ -81,7 +83,7 @@ std::string Settings::save() const {
   const std::string f = settings_file(), dir = f.substr(0, f.rfind('/')), part = f + ".new";
   ::mkdir(dir.substr(0, dir.rfind('/')).c_str(), 0755);
   ::mkdir(dir.c_str(), 0700);
-  const std::string all = "phrase " + phrase + "\n" + models_line() + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\ntop " + (top ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nrate " + std::to_string(rate) + "\nsound " + (sound ? "1" : "0") + "\nanswers " + (answers ? "1" : "0") + "\nanswer " + (answer ? "1" : "0") + "\n";
+  const std::string all = "phrase " + phrase + "\n" + models_line() + "\nsource " + source + "\nuart " + (uart ? "1" : "0") + "\ntop " + (top ? "1" : "0") + "\nbaud " + std::to_string(uart_baud) + "\nstages " + std::to_string(stages) + "\nversion " + std::to_string(version) + "\nrate " + std::to_string(rate) + "\nsound " + (sound ? "1" : "0") + "\nanswers " + (answers ? "1" : "0") + "\nanswer " + (answer ? "1" : "0") + "\n";
   const int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   bool ok = fd >= 0 && ::fchmod(fd, 0600) == 0 && ::write(fd, all.data(), all.size()) == static_cast<ssize_t>(all.size()) && ::fsync(fd) == 0;
   std::string why = ok ? "" : std::strerror(errno);
@@ -141,6 +143,7 @@ void App::orders() {
 }
 
 void App::changed() {
+  _radio.tell("version " + std::to_string(_set.version));
   _radio.tell(_set.uart ? "uart " + std::to_string(_set.uart_baud) : "uart off");
   _radio.tell(_set.top ? "top on" : "top off");
   _radio.tell("source " + _set.source);
@@ -224,10 +227,10 @@ void App::key(const Press &p, Canvas &c) {
   }
   if (on_air && _set.source == "keys")
     _keys.press(p); // (its letters are none of those below)
-  if (on_air && (p.code == KEY_TAB || p.code == KEY_P || p.code == KEY_O || p.code == KEY_V || p.code == KEY_R || p.code == KEY_T || p.code == KEY_U || p.code == KEY_B || p.code == KEY_E))
+  if (on_air && (p.code == KEY_TAB || p.code == KEY_P || p.code == KEY_O || p.code == KEY_V || p.code == KEY_R || p.code == KEY_T || p.code == KEY_U || p.code == KEY_B || p.code == KEY_E || p.code == KEY_X))
     return _toast.show("Esc stops sending first");
   const bool armed = _page == Page::Rx && _radio.state == "locked" && _radio.sticks && _radio.ch[4] > 992;
-  if (armed && (p.code == KEY_T || (p.code == KEY_V && _set.answer))) // (it begins anew then: some seconds without channels)
+  if (armed && (p.code == KEY_T || p.code == KEY_X || (p.code == KEY_V && _set.answer))) // (it begins anew then: some seconds without channels)
     return _toast.show("not while armed");
   switch (p.code) {
   case KEY_TAB: return go(_page == Page::Rx ? Page::Tx : Page::Rx);
@@ -280,6 +283,13 @@ void App::key(const Press &p, Canvas &c) {
     }
     _set.answers = !_set.answers;
     break;
+  case KEY_X:
+    _set.version = 7 - _set.version;
+    _toast.show("ExpressLRS " + std::to_string(_set.version) + ".x");
+    if (_page != Page::Rx)
+      break;
+    changed(), save();
+    return go(Page::Rx); // (a new start: it listens on another channel)
   case KEY_V: {
     if (_page == Page::Rx && !_set.answer)
       return;
@@ -391,9 +401,10 @@ void App::draw(Canvas &c) {
     const int y = draw_wrapped(c, 16, 30, kScreenW - 32, a, kText, 118);
     draw_wrapped(c, 16, y + 4, kScreenW - 32, b, kDim, 118);
   };
+  const std::string elrs = "X ELRS " + std::to_string(_set.version);
   std::string k1 = rx ? "Tab transmit  P phrase  Esc Esc exit" : "Enter SEND  Tab receive  P phrase", k2 = std::string("U UART on/off  B baud rate  E top conn.  M ") + (_set.sound ? "mute" : "unmute");
   if (rx)
-    k2 = _set.answer ? "T ANSWERS the radio  V " + std::to_string(_set.stages) + "/8  U B E UART  M " + (_set.sound ? "mute" : "unmute") : "T answer the radio  U B E UART  M " + std::string(_set.sound ? "mute" : "unmute");
+    k2 = _set.answer ? "T ANSWERS  V " + std::to_string(_set.stages) + "/8  " + elrs + "  U B E UART  M " + (_set.sound ? "mute" : "unmute") : "T answer the radio  " + elrs + "  U B E UART  M " + std::string(_set.sound ? "mute" : "unmute");
   char b[64];
   if (_typing) {
     draw_box(c, 8, 24, kScreenW - 16, 96);
@@ -411,7 +422,7 @@ void App::draw(Canvas &c) {
     message("The radio is there, but for model " + std::to_string(_radio.model) + ".", "Its Model Match is on, and that model has not been accepted here: its sticks go nowhere. If it is the right one, press A.");
     k1 = "A ACCEPT this model  Tab transmit  P phrase";
   } else if (rx && s != "locked") {
-    s == "searching" ? message("Listening for the radio...", _set.answer ? "It will answer it. The real receiver must have no power: two that answer disturb each other." : "ExpressLRS 3.x, 2.4 GHz, 50 to 500 Hz. Take the battery out of anything else that is bound to it.")
+    s == "searching" ? message("Listening for the radio...", _set.answer ? "It will answer it. The real receiver must have no power: two that answer disturb each other." : "ExpressLRS " + std::to_string(_set.version) + ".x, 2.4 GHz, 50 to 500 Hz. Take the battery out of anything else that is bound to it.")
                      : message("Turning the board's Wi-Fi chip into a radio...", "The board has no Wi-Fi until this app is left.");
   } else if (rx) {
     draw_sticks(c);
@@ -429,10 +440,10 @@ void App::draw(Canvas &c) {
       k1 = "Tab transmit  P phrase  A not model " + std::to_string(_radio.model) + "  Esc Esc exit";
   } else if (s == "off" || s == "starting") {
     const char *from = _set.source == "keys" ? "this keyboard" : _set.source == "usb" ? "the USB serial port (CRSF)" : "the UART (CRSF)";
-    std::snprintf(b, sizeof b, "Sticks from %s.", from);
+    std::snprintf(b, sizeof b, "Sticks from %s, for ExpressLRS %d.x.", from, _set.version);
     s == "off" ? message(b, "Whatever is bound to this phrase will obey. Take the propellers off, and try its failsafe first. A radio with this phrase must be off.")
                : message("Turning the board's Wi-Fi chip into a radio...", "");
-    std::snprintf(b, sizeof b, "O sticks  R %d Hz  V %d/8  T telem. %s  U B E UART", _set.rate, _set.stages, _set.answers ? "on" : "off"), k2 = b;
+    std::snprintf(b, sizeof b, "O sticks  R %d Hz  V %d/8  T telemetry %s  %s", _set.rate, _set.stages, _set.answers ? "on" : "off", elrs.c_str()), k2 = b, k1 += "  U B E UART";
     if (s == "starting")
       k1 = "Esc STOP", k2.clear();
   } else {

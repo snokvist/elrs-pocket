@@ -8,14 +8,15 @@
 
 namespace studio::elrs {
 
-std::array<uint8_t, kHopLength> hop_sequence(const Uid &u) {
+std::array<uint8_t, kHopLength> hop_sequence(const Uid &u, int ota) {
   // The firmware's: three blocks of all channels, each beginning with the sync channel and otherwise shuffled by its
   // generator, seeded with the UID's last four bytes and the OTA version
-  uint32_t s = static_cast<uint32_t>(u[2]) << 24 | static_cast<uint32_t>(u[3]) << 16 | static_cast<uint32_t>(u[4]) << 8 | (u[5] ^ 3u);
+  uint32_t s = static_cast<uint32_t>(u[2]) << 24 | static_cast<uint32_t>(u[3]) << 16 | static_cast<uint32_t>(u[4]) << 8 | (u[5] ^ static_cast<uint32_t>(ota));
+  const int sync = sync_channel(ota);
   std::array<uint8_t, kHopLength> q;
   for (int i = 0; i < kHopLength; i++) {
     const int k = i % kChannels;
-    q[static_cast<size_t>(i)] = static_cast<uint8_t>(k == 0 ? kSyncChannel : k == kSyncChannel ? 0 : k);
+    q[static_cast<size_t>(i)] = static_cast<uint8_t>(k == 0 ? sync : k == sync ? 0 : k);
   }
   for (int i = 0; i < kHopLength; i++)
     if (i % kChannels) {
@@ -27,6 +28,7 @@ std::array<uint8_t, kHopLength> hop_sequence(const Uid &u) {
 
 struct Follower::Impl {
   Uid uid;
+  const int ota;
   double fs, off;
   std::array<uint8_t, kHopLength> seq;
   std::vector<std::complex<float>> ring, x;
@@ -37,7 +39,7 @@ struct Follower::Impl {
   const Mode *m = nullptr; // the link's rate; none: not locked
   std::unique_ptr<Demod> demod;
   std::vector<int> syms;
-  const uint16_t own; // the phrase's seed (ExpressLRS 3's)
+  const uint16_t own; // the phrase's seed
   uint16_t seed = 0;
   int nonce0 = 0, index0 = 0, ratio = 0, switches = 0, model = -1;
   long k = 0;                 // the next slot, counted from the sync packet's
@@ -49,7 +51,7 @@ struct Follower::Impl {
   size_t in_last = 0;
   Status st;
 
-  Impl(const Uid &u, double f, double o) : uid(u), fs(f), off(o), seq(hop_sequence(u)), ring(size_t{1} << 20), own(static_cast<uint16_t>(((u[4] << 8 | u[5]) ^ 3) & 0x3FFF)) {
+  Impl(const Uid &u, double f, double o, int v) : uid(u), ota(v), fs(f), off(o), seq(hop_sequence(u, v)), ring(size_t{1} << 20), own(seed16(u, v) & 0x3FFF) {
     const uint8_t none[kFullBytes] = {0};
     uint8_t some[kBytes];
     from_full(none, some); // (its table takes some 0.1 s the first time: not while packets come in)
@@ -59,16 +61,16 @@ struct Follower::Impl {
 
   void search() {
     m = nullptr, st.locked = false;
-    scan.reset(fs, channel_mhz(kSyncChannel) * 1e6 - off);
+    scan.reset(fs, channel_mhz(sync_channel(ota)) * 1e6 - off);
     scan.gap();
   }
   long hop_of(long slot) const { return (nonce0 + slot) / m->hop_every - nonce0 / m->hop_every; }
   int channel(long hop) const { return seq[static_cast<size_t>((index0 + hop) % kHopLength)]; }
   // (The low 6 bits of the UID's last byte are changed by the radio's model match. The seed, which is made of the same byte, is not: it says whose it is)
-  bool is_ours(const uint8_t *b, uint16_t q) const { return q == own && b[4] == uid[3] && b[5] == uid[4] && ((b[6] ^ uid[5]) & 0xC0) == 0; }
+  bool is_ours(const uint8_t *b, uint16_t q) const { return q == own && (ota == 4 || b[4] == uid[3]) && b[5] == uid[4] && ((b[6] ^ uid[5]) & 0xC0) == 0; }
   void take_sync(const uint8_t *b) {
-    const int r = b[3] >> 1 & 7, changed = b[6] ^ uid[5];
-    ratio = r ? 1 << (8 - r) : 0, switches = b[3] & 1, model = changed ? ~changed & 63 : -1;
+    const int how = b[ota == 4 ? 4 : 3], r = how >> 1 & 7, changed = b[6] ^ uid[5]; // (in version 4 b[3] is the rate)
+    ratio = r ? 1 << (8 - r) : 0, switches = how & 1, model = changed ? ~changed & 63 : -1;
   }
 
   void lock(const Packet &p) {
@@ -136,13 +138,15 @@ struct Follower::Impl {
     const bool full = m->bytes == kFullBytes;
     if (step != Demod::Step::Read || !bytes_from_symbols(syms.data(), *m, full ? s.full : s.bytes, &s.fixed))
       return false;
+    // Version 4: the CRC takes in the packet counter, but not a sync packet's
+    const uint16_t count = ota == 4 && packet_type(full ? s.full : s.bytes) != kSync ? static_cast<uint8_t>(nonce0 + k) : 0;
     // (13 bytes: the CRC begins with all 16 bits of the seed, of which from_full says 14)
-    if (full && (from_full(s.full, s.bytes) != seed || crc16(s.full, 11, static_cast<uint16_t>((uid[4] << 8 | uid[5]) ^ 3)) != (s.full[11] | s.full[12] << 8)))
+    if (full && (from_full(s.full, s.bytes) != (seed ^ count) || crc16(s.full, 11, seed16(uid, ota) ^ count) != (s.full[11] | s.full[12] << 8)))
       return false;
-    // "wide" switches: a stick packet's CRC takes in its place in the hop, from 1 on
+    // Version 3, "wide" switches: a stick packet's CRC takes in its place in the hop, from 1 on
     const int place = (nonce0 + k) % m->hop_every + 1;
-    const uint16_t q = seed_of(s.bytes) ^ seed;
-    if (q != 0 && q != place << 8)
+    const uint16_t q = seed_of(s.bytes) ^ seed ^ count;
+    if (q != 0 && (ota == 4 || q != place << 8))
       return false;
     const double err = static_cast<double>(from) + in.first_sample - at;
     if (std::abs(err) > 0.3e-3 * fs) // (another one's with this phrase, or chance)
@@ -195,14 +199,14 @@ struct Follower::Impl {
     }
     if (static_cast<double>(have - heard) > kLostS * fs) {
       search();
-      hops.push_back({0, kSyncChannel});
+      hops.push_back({0, sync_channel(ota)});
       return;
     }
     plan(hops);
   }
 };
 
-Follower::Follower(const Uid &uid, double fs, double off_hz) : _d(std::make_unique<Impl>(uid, fs, off_hz)) {}
+Follower::Follower(const Uid &uid, double fs, double off_hz, int ota) : _d(std::make_unique<Impl>(uid, fs, off_hz, ota)) {}
 Follower::~Follower() = default;
 void Follower::feed(const std::complex<float> *x, size_t n, std::vector<Slot> &slots, std::vector<Hop> &hops) {
   while (n) { // (in pieces: the ring holds 0.2 s)

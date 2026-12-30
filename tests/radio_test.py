@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""radio_test.py RADIO: the radio program on a chip that is only memory (fake_chip.cpp), with sticks over pseudo terminals.
-What must never happen: armed on the air without having been disarmed before; old packets; a stop that does not stop."""
+"""radio_test.py RADIO [4]: the radio program on a chip that is only memory (fake_chip.cpp), with sticks over pseudo terminals.
+What must never happen: armed on the air without having been disarmed before; old packets; a stop that does not stop. 4: with ExpressLRS 4 on both sides, all that this can make a difference to."""
 import os
 import pty
 import subprocess
@@ -10,6 +10,7 @@ import threading
 import time
 
 FAIL = []
+V4 = sys.argv[2:] == ["4"]
 
 
 def crc(b):
@@ -40,10 +41,10 @@ class Radio:
         self.env = env
         self.near, self.back, self.other = (a, b), b"", b""  # back: what came out of the port the sticks go into; other: of the other one
         self.p = subprocess.Popen([sys.argv[1], "--usb", os.ttyname(a), "--uart", os.ttyname(b)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
-                                  env={**os.environ, "START": str(start), **env})
+                                  env={**os.environ, "START": str(start), "VERSION": "4" if V4 else "3", **env})
         for f, cut in ((self.p.stdout, 0), (self.p.stderr, 1)):
             threading.Thread(target=self.read, args=(f, cut), daemon=True).start()
-        self.say("phrase one", "uart 420000", "source " + source)
+        self.say("phrase one", f"version {4 if V4 else 3}", "uart 420000", "source " + source)
 
     def read(self, f, cut):
         for l in f:
@@ -226,7 +227,7 @@ def hears(name, hear, secs, want):
     # the receiver: what it hands on, frame by frame, of a radio whose AUX1 is low and AUX2 high; want: channels from the fifth on, and how many frames at least
     r = Radio(name, HEAR=hear)
     r.say("source keys", "mode rx")
-    out, buf, end = [], b"", time.monotonic() + secs
+    out, buf, end = [], b"", time.monotonic() + secs + V4  # (4: its signal takes longer to make, no two packets are the same)
     while time.monotonic() < end:
         time.sleep(0.002)
         for f in (r.usb, r.uart):
@@ -258,7 +259,7 @@ def answers(name, hear, ratio, secs, least, order="on", models="-1", wanted="non
     # the receiver answers the radio: in each slot left free, on its channel, between its packets; and in no other. says: frames from a flight controller, at the UART
     r = Radio(name, HEAR=hear, RATIO=str(ratio), MODELS=models)
     r.say("source keys", f"models {wanted}", f"answer {order}", "mode rx")
-    end = time.monotonic() + secs
+    end = time.monotonic() + secs + V4
     while time.monotonic() < end:
         r.feed(says[0] if says else None, 0.1, r.uart)
     if stop:
@@ -275,12 +276,14 @@ def answers(name, hear, ratio, secs, least, order="on", models="-1", wanted="non
     r.check(least <= len(good) and (least or not good), f"{len(good)} answers")
     full = good and len(good[0][3]) == 26
     b = [bytes.fromhex(a[3]) for a in good]
-    r.check(all(x[0] & 3 == 3 for x in b), "one that is no answer")
-    stats = [x[1:5] if full else x[2:6] for x in b if (x[0] & 4 if full else x[1] & 3 == 1)]
+    r.check(all(x[0] & 3 < 2 if V4 else x[0] & 3 == 3 for x in b), "one that is no answer")
+    link = lambda x: x[0] & 3 == 0 if V4 else x[0] & 4 if full else x[1] & 3 == 1
+    stats = [x[1:5] if full else x[2:6] for x in b if link(x)]
     r.check(not least or (stats and all(20 < s[0] < 100 and s[1] == s[0] | 128 and s[2] <= 100 for s in stats) and stats[-1][2] > 90), f"it says {[s.hex() for s in stats[::9]]}")
     if says:  # (this radio never says that a piece has come: always the first one, or a new beginning)
-        pieces = [x for x in b if (x[0] >> 3 != 30 if full else x[1] & 3 == 2)]
-        r.check(pieces and all((x[5:11] if x[0] & 4 else x[1:11]) == (b"\xea" + says[0][1:])[:6 if x[0] & 4 else 10] if full else x[2:7] == (b"\xea" + says[0][1:])[:5] for x in pieces), f"{len(pieces)} pieces: {[p.hex() for p in pieces[:3]]}")
+        pieces = [x for x in b if (x[0] >> 3 != 30 if full else x[1] & 127 != 126 if V4 else x[1] & 3 == 2)]
+        at = lambda x: (5 if link(x) else 1, 11) if full else (6 if link(x) else 2, 7)
+        r.check(pieces and all(x[slice(*at(x))] == (b"\xea" + says[0][1:])[:at(x)[1] - at(x)[0]] for x in pieces), f"{len(pieces)} pieces: {[p.hex() for p in pieces[:3]]}")
         r.check(len(pieces) < 0.7 * len(b), f"{len(pieces)} of {len(b)} are pieces: it does not say how it hears any more")
     r.end()
 
@@ -289,7 +292,7 @@ def models_new_phrase():
     # another phrase, and no model accepted for it: nothing more is said of the old link, or its model could be accepted for the new one
     r = Radio("another phrase while linked to a model", start=1, HEAR="500 0 6", MODELS="5")
     r.say("source keys", "models 5", "mode rx")
-    r.feed(None, 3)
+    r.feed(None, 3 + V4)
     r.check(["locked"] in [a for _, a in r.lines("state")], "no link")
     n = len(r.log)
     r.say("mode off", "phrase two", "models none", "mode rx")
@@ -333,7 +336,13 @@ L16 = [192, 1800, 904, 1000, 1104, 1200, 1304, 1400, 1504, 1600, 1704, 1752]
 HYBRID = [191, 1792, 191, 191, 191, 191, 191, 191, 992, 992, 1792, None]
 
 
-A5 = lambda l: [1792] + l[1:]  # model 5's: AUX1 is high
+if V4:  # (AUX1 is a channel as the others at 333 and 100 Hz, and channel 14 says "armed", but with 16 there is no room for it)
+    L8 = [192, 1800, 904, 1000, 191, 191, 191, 191, 992, 191, 1792, None]
+    L12 = [192, 1800, 904, 1000, 1104, 1200, 1304, 1400, 992, 191, 1792, None]
+    HYBRID = HYBRID[:9] + [191] + HYBRID[10:]
+
+
+A5 = lambda l: [1797] + l[1:9] + ([1792] if V4 and l is not L16 else l[9:10]) + l[10:]  # model 5's: AUX1 is high
 A2 = lambda l: l[:1] + [191] + l[2:]  # model 2's: AUX2 is low
 
 
@@ -379,7 +388,7 @@ def answered(rate, gone=False, phrase="one", off=False):
     r.check(heard and all((k - heard[0]) % ratio == 0 for k in heard) and len(heard) >= (max(slots) - min(slots)) // ratio - 1, f"it listens at {heard[:9]}")
     if phrase != "one":
         return r.check(not got and set(map(tuple, back)) == {("none",)}, f"taken for ours: {back[-1:]}"), r.end()
-    want = [256 - 65, 256 - 61, 93, 7, 1, {50: 2, 100: 4, 150: 5, 250: 7, 333: 8, 500: 9}[rate], 0]
+    want = [256 - 65, 256 - 61, 93, 7, 1, ({50: 21, 100: 23, 150: 24, 250: 27, 333: 28, 500: 29} if V4 else {50: 2, 100: 4, 150: 5, 250: 7, 333: 8, 500: 9})[rate], 0]
     r.check(len(got) > (8 if gone else 6), f"{len(got)} frames")
     r.check(all(list(f[3:10]) == want for f in got) and got[-1:] and got[-1][10] in range(256 - 52, 256 - 39), f"they say {[list(f[3:13]) for f in got[:5]]}, not {want}")
     says = [a for a in back if a[0] != "none"]
@@ -475,8 +484,8 @@ def flight_again(rate):
 
 
 def bit_stays(rate):
-    # begun again: the bit is as it was from the first packet on. (One frame of three pieces, and nothing after it: 5 bytes each, or 6 and 10 in turns)
-    r = Radio(f"the bit over four starts, {rate} Hz", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="8", FLIGHT=(crsf(0x7A, bytes(18)) if rate == 333 else FLIGHT[0]).hex())
+    # begun again: the bit is as it was from the first packet on. (One frame of three pieces, and nothing after it: 5 bytes each, or 6 and 10 in turns; in version 4 5 and 1)
+    r = Radio(f"the bit over four starts, {rate} Hz", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="32" if V4 else "8", FLIGHT=(crsf(0x7A, bytes(18)) if rate == 333 else FLIGHT[V4]).hex())
     r.say(f"rate {rate}")
     for secs in (2.5, 0.5, 0.7, 0.6):
         r.say("mode tx")
@@ -755,7 +764,8 @@ def new_phrase():
     r.end()
 
 
-tests = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate, too_long, input_ends, stop_in_wait, timing]
+ANY = [silence, short_silence, armed_in_start, echo, cancelled, stopped, damaged, count, in_turns, new_phrase, too_hot, stands_still, early_stop, other_rate, too_long, input_ends, stop_in_wait, timing]
+tests = [short_silence, armed_in_start, stopped, count, in_turns, other_rate] if V4 else ANY
 tests += [lambda a=a: hears(*a) for a in (
     ("hears 8 channels", "333 8 2.5", 4, [(L8, 700)]), ("hears 12", "333 12 2.5", 4, [(L12, 700)]), ("hears 16", "333 16 2.5", 4, [(L16, 700)]), ("hears 100 Hz", "100 16 5", 7, [(L16, 420)]),
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
@@ -780,11 +790,13 @@ tests += [models_new_phrase] + [lambda a=a: models(*a) for a in (
     ("12 channels, then another with 12", "333 12 1.5, 333 12 1.5", "5 2", "2 5", 5, ["model 5", "state locked", "model 2"], 500, None, [A5(L12), A2(L12)]),
     ("accepted meanwhile", "500 0 4.5", "5", "none", 3, OTHER + ["state locked"], 200, "5"), ("no more accepted", "500 0 5", "2", "2", 3, ["model 2", "state locked", "state other"], 150, "none"))]
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
-tests += [lambda a=a: flight(*a) for a in ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 4, 5, 0), (333, 4, 1, 3))]
+# (Version 4: its pieces have 5 bytes and 1 in turns, so the bit has to be back before the next answer, or both sides count them differently. It always is at the ratios
+# this program uses; the "Full" rates of version 3 are the same)
+tests += [lambda a=a: flight(*a) for a in (((50, 4, 5, 0), (250, 16, 5, 2), (500, 32, 5, 2), (100, 8, 5, 0), (333, 16, 5, 1)) if V4 else ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 4, 5, 0), (333, 4, 1, 3)))]
 tests += [lambda q=q: unfit(q) for q in (333, 500)]
 tests += [deaf, loud, flight_other_size, lambda: not_ours("a short burst", 14, BURST="1700"), lambda: not_ours("somebody loud", 14, OTHER="1", ANSWER_TURNS="3 2", LOUD="-9")]
 tests += [lambda q=q: bit_stays(q) for q in (250, 333, 500)] + [lambda q=q: mirrored(q) for q in (250, 333, 500)]
-tests += [lambda q=q: echoed_sticks(q) for q in (250, 500)] + [lambda a=a: flight(*a, HELD_AT="turn", HELD_UP="25") for a in ((250, 4, 5, 0), (500, 8, 5, 0), (333, 8, 5, 0))]
+tests += [lambda q=q: echoed_sticks(q) for q in (250, 500)] + [lambda a=a: flight(*a, HELD_AT="turn", HELD_UP="25") for a in (((250, 16, 5, 0), (500, 32, 5, 0), (333, 16, 5, 0)) if V4 else ((250, 4, 5, 0), (500, 8, 5, 0), (333, 8, 5, 0)))]
 tests += [lambda q=q: flight_again(q) for q in (250, 333, 500)] + [lambda a=a: answers_missing(*a) for a in ((500, 5, 4), (250, 5, 4), (150, 5, 4), (500, 4, 8), (150, 4, 8))]
 tests += [lambda q=q: held_up_at_change(q) for q in (120, 800, 1300)]
 tests += [lambda a=a: quick_arm(*a) for a in ((500, 0, False), (500, 3, False), (250, 4, False), (50, 5, False), (500, 1, True), (250, 3, True), (333, 0, False), (100, 4, False), (333, 2, True))]

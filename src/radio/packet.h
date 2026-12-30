@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// ExpressLRS 3.x packets to and from CRSF channels. The packet's own coding is fpvNOW's (third_party/fpvnow); here is what lies on either
+// ExpressLRS packets to and from CRSF channels, version 3 or 4 ("ota": elrs_follow.h says what else is different). The packet's own coding is fpvNOW's (third_party/fpvnow); here is what lies on either
 // side of it: which channel is where in the packet, and, for the transmitter, the packet as the chip wants it.
 #pragma once
 
@@ -16,13 +16,17 @@
 #include "elrs_follow.h"
 
 // A stick packet's channels. Four sticks and AUX1 are in every packet, AUX2 to AUX8 come in turns.
+// Version 4 says "armed" by itself, and the radio may take it from another switch than AUX1: it is channel 14 then, but not on a link with 16 channels, which has
+// no room for it. At the rates with 13 bytes AUX1 is a channel as any other there
 class Unpacker {
 public:
+  explicit Unpacker(int ota = 3) : _ota(ota) {}
   // nonce: the link's packet counter; ratio: 1 packet in so many is telemetry (0: none); seed: the link's.
   // True: every channel is known, and out holds them. Until each switch has been heard once it says false: a switch must not be guessed.
   // One packet alone neither arms nor disarms: a damaged one can pass its CRC of 14 bits by chance, and none of it is true then. The first that says something
   // else of AUX1 than what is known is held, all of it, and it says false; the next one with sticks says whether it counts.
-  bool packet(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, crsf::Channels &out);
+  // hybrid: Follower::Status::switches. (In version 3 the packet itself shows it)
+  bool packet(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, crsf::Channels &out, bool hybrid = true);
   // The same for one of 13 bytes. sixteen: the link sends 16 channels in turns (Follower::Status::switches), not 8 or 12. Only a sync packet
   // says which it is, and a radio can be set to another while it sends: what does not look like the last one's is not handed on before the next one.
   bool full(const uint8_t *b, bool sixteen, crsf::Channels &out);
@@ -31,6 +35,8 @@ public:
 
 private:
   bool take(const uint8_t *b, uint8_t nonce, int ratio, uint16_t seed, crsf::Channels &out);
+  int _ota;
+  bool _hybrid = true;
   crsf::Channels _ch = crsf::at_rest();
   std::array<uint8_t, studio::elrs::kBytes> _held{}; // packet()'s, if _turning
   uint8_t _held_nonce = 0;
@@ -40,7 +46,7 @@ private:
   bool _sixteen = false, _both = false, _doubt = false; // _both: the second set has come since the last sync packet
 };
 
-uint16_t link_seed(const studio::elrs::Uid &uid);
+uint16_t link_seed(const studio::elrs::Uid &uid, int ota = 3);
 
 // The rates it can send at. 100 and 333 Hz are ExpressLRS's "Full" ones: packets of 13 bytes, nine channels in each
 constexpr int kRates[] = {50, 100, 150, 250, 333, 500};
@@ -49,20 +55,22 @@ inline bool is_full(int rate_hz) { return rate_hz == 100 || rate_hz == 333; }
 // How often ExpressLRS leaves a packet out by itself, for the receiver to answer in: one in so many
 int usual_ratio(int rate_hz);
 // What an answer (8 or 13 bytes, their CRC checked) says about how the receiver hears us. False: it is about something else
-bool link_of(const uint8_t *b, bool full, crsf::Both &out);
+bool link_of(const uint8_t *b, bool full, crsf::Both &out, int ota = 3);
 
-// What the receiver's flight controller says, a CRSF frame at a time, comes in pieces: 5 bytes in an answer, at the "Full" rates 10, or 6 beside how it hears us.
+// What the receiver's flight controller says, a CRSF frame at a time, comes in pieces: 5 bytes in an answer, at the "Full" rates 10, or 6 beside how it hears us
+// (in version 4 at the others 1).
 // They have numbers from 1 on, the last one 0. The receiver says the same piece until the stick packets tell it that it has come: by a bit that is
 // turned over with each. When it does not get on it says so (the highest number), and both begin anew
 class Pieces {
 public:
-  explicit Pieces(bool full) : _full(full) {}
+  explicit Pieces(bool full, int ota = 3) : _full(full), _ota(ota) {}
   bool take(const uint8_t *b, crsf::Frame &whole); // an answer, its CRC checked. True: whole is a frame, for the radio
   void take_data(const uint8_t *b); // the same the other way: a radio's packet of kData for its receiver, its CRC checked. Only turned() comes of it
   bool turned() const { return _turned; }          // for Packer::confirm()
 
 private:
   bool _full;
+  int _ota;
   bool _turned = false;
   int _next = 1;
   size_t _last = 0; // where in _f the last piece begins
@@ -95,7 +103,7 @@ private:
 class Packer {
 public:
   // ratio: one packet in so many (2, 4 .. 128) is left out, for the receiver to answer in; 0: none. Throws std::runtime_error for a rate that is none of kRates
-  explicit Packer(const std::string &phrase, int rate_hz = 50, int ratio = 0);
+  explicit Packer(const std::string &phrase, int rate_hz = 50, int ratio = 0, int ota = 3);
   // Number k is the link's first: it begins on the channel where receivers wait (else that can be 3 s away)
   void begin(unsigned k) { _first = k; }
   bool answer(unsigned k) const { return _ratio && (k - _first) % static_cast<unsigned>(_ratio) == 0; }
@@ -111,16 +119,16 @@ public:
   void packet(unsigned k, const crsf::Channels &c, uint8_t *bytes, Packet &p);
   // A sync packet on the sync channel that says: go on at this rate. A receiver that waits at this Packer's rate goes there at once
   void announce(unsigned k, int rate_hz, Packet &p);
-  void answer(uint8_t *b, int channel, Packet &p) { words(b, channel, p); } // a receiver's: bytes without their CRC
+  void answer(uint8_t *b, int channel, unsigned count, Packet &p) { words(b, channel, count, p); } // a receiver's: bytes without their CRC; count: the link's packet counter
   // What the chip puts packets together from
   static void tones(std::vector<uint32_t> &lib, std::vector<uint8_t> &pick);
 
 private:
-  void words(uint8_t *bytes, int channel, Packet &p); // sets the CRC
+  void words(uint8_t *bytes, int channel, unsigned count, Packet &p); // sets the CRC
   void sync(uint8_t *bytes, uint8_t index, unsigned k, int rate_hz) const;
   int channel(unsigned k) const { return _seq[(k - _first) / static_cast<unsigned>(_m.hop_every) % studio::elrs::kHopLength]; }
   const studio::elrs::Mode &_m;
-  const int _ratio;
+  const int _ratio, _ota;
   unsigned _first = 0;
   bool _turned = false;
   const studio::elrs::Uid _uid;
@@ -136,17 +144,18 @@ public:
   struct How {
     int dbm = -100, quality = 0; // the radio's packets here
   };
-  explicit Answerer(const std::string &phrase) : _phrase(phrase), _pack(std::make_unique<Packer>(phrase)) {}
+  explicit Answerer(const std::string &phrase, int ota = 3) : _phrase(phrase), _ota(ota), _pack(std::make_unique<Packer>(phrase, 50, 0, ota)) {}
   const std::vector<int> &los() const { return _pack->los(); }
   void rate(int rate_hz); // a link at this rate has begun
   Packer::Head head() const { return _pack->head(); }
   // Each of the radio's packets, by the sample it began at. ratio, wide: Follower::Status::tlm_ratio, !switches
   void heard(uint64_t at, const uint8_t *b, uint8_t nonce, int ratio, bool wide);
   void say(const crsf::Frame &f) { _teller.give(f); }
-  void answer(uint64_t at, int channel, const How &how, uint8_t *bytes, Packer::Packet &p);
+  void answer(uint64_t at, int channel, uint8_t nonce, const How &how, uint8_t *bytes, Packer::Packet &p);
 
 private:
   std::string _phrase;
+  int _ota;
   std::unique_ptr<Packer> _pack;
   std::unique_ptr<Pieces> _data;
   Teller _teller;
