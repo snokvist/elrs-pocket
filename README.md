@@ -36,8 +36,8 @@ elrs-pocket makes and reads the LoRa signal in software.
 - What it received on 4.x came from a transmitter module with the official ExpressLRS 4.1.0, a few seconds at each rate and five minutes at 500 Hz. A computer moved its sticks; a whole radio with 4.x has not been tried.
 - One damaged packet alone neither arms nor disarms. That is shown in tests only: none can be made to come over the air.
 
-One board was used for all of it, with receivers in the same building. The way the app runs the Wi-Fi chip is new since 2026-12-30, and most of this was measured before. Since then: TRANSMIT on 3.x and 4.x and RECEIVE
-on 4.x at all six rates, RECEIVE on 3.x at 50, 250 and 500 Hz, and answering at 500 Hz for two minutes on 3.x and five on 4.x. [Every test, and what has not been tried](docs/measurements.md)
+One board was used for all of it, with receivers in the same building. The way the app runs the Wi-Fi chip is new since 2026-12-30, and most of this was measured before. Since then: TRANSMIT,
+disarmed, on 3.x and 4.x at all six rates; RECEIVE on 4.x at all six, on 3.x at 50, 250 and 500 Hz; answering on 4.x at all six, five minutes of it at 500 Hz, and on 3.x two minutes at 500 Hz. [Every test, and what has not been tried](docs/measurements.md)
 
 ## Install
 
