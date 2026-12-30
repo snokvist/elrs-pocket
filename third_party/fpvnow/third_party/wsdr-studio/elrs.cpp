@@ -317,6 +317,7 @@ struct Demod::Impl {
   long coarse = 0, first = 0, start = 0; // the sync word, about; the payload; the sync word
   int next = 0;                          // the payload symbol to read
   double cfo = 0, p0 = 0, worst = 1;
+  double beat = 0; // how sharp the sync word was that was found the usual way, and was none
   Way way = Way::Any;
 
   struct Peak {
@@ -563,7 +564,7 @@ bool Demod::run(const std::complex<float> *x, const std::complex<float> *z, floa
 void Demod::open(size_t n, double f_off_hz, size_t head, Way way) {
   Impl &d = *_d;
   d.n_all = n, d.head = head > 0 && head < n ? head : n, d.f_off = f_off_hz;
-  d.two = false, d.weigh = 1, d.stage = Impl::Find, d.way = way, d.seen.clear(), d.seen_to = 4;
+  d.two = false, d.weigh = 1, d.stage = Impl::Find, d.way = way, d.seen.clear(), d.seen_to = 4, d.beat = 0;
   d.begin(d.side[0], n);
 }
 
@@ -606,6 +607,14 @@ Demod::Step Demod::go_on(const std::complex<float> *x, const std::complex<float>
   if (have > d.side[0].have_x)
     more(have);
   const long there = static_cast<long>(d.side[0].y.size());
+  // At some places a mirrored burst looks like one of the usual way at first, and only here it shows that it is none: so the other
+  // way is tried too. Its chirps are the sharper ones then; when they are not, it is a usual burst from a channel nearby.
+  const auto other = [&](double sharp) {
+    if (d.way != Way::Any || d.mirror)
+      return Step::No;
+    d.way = Way::Mirrored, d.stage = Impl::Find, d.seen.clear(), d.seen_to = 4, d.beat = sharp;
+    return go_on(x, z, have, syms, info);
+  };
   if (d.stage == Impl::Place) {
     const long coarse = d.coarse;
     if (wait == Step::More && there < coarse + 5 * d.win) // (as far as the windows below can lie)
@@ -615,7 +624,7 @@ Demod::Step Demod::go_on(const std::complex<float> *x, const std::complex<float>
     double &p0 = d.p0, &cfo = d.cfo;
     Impl::Peak d2, d3;
     if (!d.mean(coarse, 4, p0) || !d.symbol(coarse + 2 * d.win, true, d2) || !d.symbol(coarse + 3 * d.win, true, d3))
-      return Step::No;
+      return other(0);
     const double dn = d2.sharp > d3.sharp ? d2.bin : d3.bin;
     double late = d.off(p0, dn) / 2;                        // or half a symbol from it
     if (std::abs(d.off(p0 - late, 0)) > d.n / 4.0)          // the carrier offset that goes with it: take the small one
@@ -628,21 +637,23 @@ Demod::Step Demod::go_on(const std::complex<float> *x, const std::complex<float>
     Impl::Peak s1, s2;
     for (int tries = 0;; tries++) {
       if (!d.mean(start, 4, p0) || !d.symbol(start, false, s1) || !d.symbol(start + d.win, false, s2))
-        return Step::No;
+        return other(0);
       cfo = (d.mirror ? -1 : 1) * d.off(p0, 0) * kBw / d.n;
       const auto is = [&](const Impl::Peak &s, double v, double by) { return std::abs(d.off(s.bin, p0 + v)) < by; };
       if (is(s1, 8, 1.5) && is(s2, 16, 1.5))
         break;
       if (tries == 1)
-        return Step::No;
+        return other(s1.sharp + s2.sharp);
       if (is(s1, 0, 1.5) && is(s2, 8, 1.5))
         start += d.win;
       else if (is(s1, 15, 3)) // (16, or down to 14: the mean then has the sync word's first symbol in it)
         start -= d.win;
       else
-        return Step::No;
+        return other(s1.sharp + s2.sharp);
     }
     if (std::abs(cfo) > kMaxCfo)
+      return other(s1.sharp + s2.sharp);
+    if (s1.sharp + s2.sharp <= d.beat)
       return Step::No;
     d.first = start + (2 + m.fine_syms) * d.win + (9 * d.win) / 4;
     d.next = 0, d.worst = 1, d.stage = Impl::Read;
@@ -690,7 +701,7 @@ constexpr double kForget = 60;     // s without a packet, then a link is not fol
 
 struct Scanner::Impl {
   double fs = 0, centre = 0;
-  int expected = -1; // expect()
+  int expected = -1, expected_too = -1; // expect()
   int blk = 0; // samples a block (25.6 us)
   std::vector<std::complex<float>> ring, ring_z; // (ring_z: the second antenna's; empty: there is none)
   float weigh = 1;                              // its power times this has the first one's noise
@@ -733,6 +744,7 @@ struct Scanner::Impl {
     double t;
     int rate_hz;
     bool sure = true; // (one that wide() has found only once: not yet)
+    bool guess = false; // wide() found it, no sync packet has named it
   };
   std::vector<Link> links;
   // The links whose next packet is looked for (positions: samples since reset, those lost counted)
@@ -790,6 +802,12 @@ struct Scanner::Impl {
     bool ok;
   };
   std::vector<Done> done;
+  struct Wait {
+    size_t i, of;
+    uint64_t until;
+  };
+  std::vector<Wait> waits;
+  std::vector<std::pair<double, size_t>> over; // (block: the runs that ended in it, power and channel)
   std::vector<std::complex<float>> burst;
   std::vector<std::complex<float>> burst_z;
   // ... of a ring from s0 on, in a row (in `into` where they do not lie so)
@@ -823,6 +841,7 @@ uint64_t Scanner::missed(int rate_hz) const {
 void Scanner::gap(uint64_t lost) {
   for (Impl::Chan &c : _d->ch)
     c.on = false;
+  _d->waits.clear();
   // (the next block starts at the next sample fed: what is left of a block before the hole is skipped)
   const uint64_t b = static_cast<uint64_t>(_d->blk);
   if (b)
@@ -833,7 +852,7 @@ void Scanner::gap(uint64_t lost) {
 bool Scanner::unread() const { return _d->beats >= 2; }
 int Scanner::channels() const { return static_cast<int>(_d->ch.size()); }
 
-void Scanner::expect(uint16_t seed) { _d->expected = seed; }
+void Scanner::expect(uint16_t seed, int other) { _d->expected = seed, _d->expected_too = other; }
 
 void Scanner::reset(double fs, double centre_hz) {
   Impl &d = *_d;
@@ -847,6 +866,7 @@ void Scanner::reset(double fs, double centre_hz) {
   d.ch.clear();
   d.done.clear();
   d.ring_z.clear(), d.weigh = 1;
+  d.waits.clear();
   if (!same) {
     d.release();
     d.demod.clear();
@@ -993,9 +1013,29 @@ void Scanner::Impl::block(std::vector<Packet> &found, const std::complex<float> 
       c.sum += c.p, c.sum_a += c.pa, c.sum_z += c.pz;
     } else if (c.on && blocks - c.last > kBridge) {
       c.on = false;
-      ended(c, found);
+      size_t of = n; // (a much stronger one that began with it goes on: it may be that one's image, and waits for it)
+      for (size_t k = 0; k < n; k++)
+        if (const Chan &o = ch[k]; o.on && o.sum > 4 * c.sum && std::max(o.first, c.first) - std::min(o.first, c.first) <= 8)
+          of = k;
+      if (of < n)
+        waits.push_back({i, of, blocks + 16});
+      else
+        over.push_back({c.sum, i});
     }
   }
+  std::erase_if(waits, [&](const Wait &w) {
+    if (ch[w.of].on && blocks < w.until && !ch[w.i].on)
+      return false;
+    if (!ch[w.i].on) // (else its next burst has begun, and what is known of this one is gone)
+      over.push_back({ch[w.i].sum, w.i});
+    return true;
+  });
+  // (the strongest first: a packet's images on other channels end with it, can be read too, and would be taken for it)
+  if (over.size() > 1)
+    std::sort(over.rbegin(), over.rend());
+  for (const auto &[power, i] : over)
+    ended(ch[i], found);
+  over.clear();
   follow(found);
   if (const double now = static_cast<double>(blocks * static_cast<uint64_t>(blk) + static_cast<uint64_t>(lost)); now - beat.from >= fs)
     short_done(now);
@@ -1034,6 +1074,8 @@ void Scanner::Impl::sync(const Packet &pk) {
 }
 
 void Scanner::Impl::add(const Link &l) {
+  if (l.ota == 3 && !l.guess) // (what wide() took for others are this one's)
+    std::erase_if(links, [&](const Link &o) { return o.guess && o.seed != l.seed && !((o.seed ^ l.seed) & ~0x700); });
   const auto had = std::find_if(links.begin(), links.end(), [&](const Link &o) { return o.seed == l.seed; });
   if (had != links.end())
     *had = l;
@@ -1042,7 +1084,9 @@ void Scanner::Impl::add(const Link &l) {
 }
 
 // Two packets of one hop, their places p and p + n apart by n packets' time: how their seeds differ tells p (each pair of
-// places its own way), and so the link's seed. It counts once found twice in 7 s: a wrong decode can look so too
+// places its own way), and so the link's seed. It counts once found twice in 7 s: a wrong decode can look so too.
+// In a folded band two of neighbouring hops can come on one channel, and give a wrong seed (at 50 Hz often): so not once
+// a sync packet has named the link
 void Scanner::Impl::wide(const Packet &pk, const Packet &before) {
   const double apart = (pk.t - before.t) * pk.rate_hz;
   const Mode &m = *mode_for(pk.rate_hz);
@@ -1051,9 +1095,11 @@ void Scanner::Impl::wide(const Packet &pk, const Packet &before) {
     for (int p = 1; p + n <= hop; p++)
       if ((pk.seed ^ before.seed) == (p ^ (p + n)) << 8) {
         const uint16_t seed = static_cast<uint16_t>(before.seed ^ p << 8);
+        if (std::any_of(links.begin(), links.end(), [&](const Link &l) { return l.ota == 3 && !l.guess && !((l.seed ^ seed) & ~0x700); }))
+          return;
         const auto had = std::find_if(links.begin(), links.end(), [&](const Link &l) { return l.seed == seed; });
         if (had == links.end())
-          add({seed, 3, 1, 0, pk.t, pk.rate_hz, false});
+          add({seed, 3, 1, 0, pk.t, pk.rate_hz, false, true});
         else if (!had->sure)
           had->sure = pk.t - had->t < 7, had->t = pk.t;
       }
@@ -1118,7 +1164,7 @@ bool Scanner::Impl::read(size_t mode, uint64_t s0, uint64_t s1, Ears ears, const
     std::memcpy(pk.bytes, raw, kBytes), pk.seed = seed_of(raw);
   pk.type = packet_type(pk.bytes);
   pk.rate_hz = m.rate_hz;
-  pk.mhz = c.mhz;
+  pk.mhz = c.mhz, pk.cfo_hz = info.cfo_hz;
   return true;
 }
 
@@ -1179,7 +1225,7 @@ void Scanner::Impl::ended(Chan &c, std::vector<Packet> &found) {
       sn->n = 0;
     sn->n = std::min(sn->n + 1, 3);
     sn->last = std::max(sn->last, at), sn->sticks = sticks && !known;
-    if ((sn->n < 3 || family) && pk.seed != expected) {
+    if ((sn->n < 3 || family) && pk.seed != expected && pk.seed != expected_too) {
       missed[mi]++;
       return;
     }

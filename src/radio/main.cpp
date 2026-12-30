@@ -133,7 +133,7 @@ public:
   }
   bool slot(const Follower::Slot &s) {
     _since = -1;
-    if (s.telemetry)
+    if (s.telemetry || s.doubtful)
       return false;
     if (s.ok) {
       _missed = 0, _last = s.dbfs, _sum += s.dbfs;
@@ -267,7 +267,7 @@ private:
 // chip can have turned round after the packet before it
 class Answering {
 public:
-  Answering(const std::string &phrase, int ota, wsdr::Cyw43Rx &rx, Commands &commands) : _sync(sync_channel(ota)), _rx(rx), _commands(commands), _says(phrase, ota) {
+  Answering(const std::string &phrase, int ota, wsdr::Cyw43Rx &rx, Commands &commands) : _ota(ota), _rx(rx), _commands(commands), _says(phrase, ota) {
     std::lock_guard<std::mutex> l(g_orders.m);
     _cfg.los_mhz = _says.los(), _cfg.stages = g_orders.stages, _cfg.dry = g_dry;
     Packer::tones(_cfg.tones, _cfg.picks);
@@ -276,14 +276,14 @@ public:
   // What the follower says
   void heard(const Follower::Status &st, const std::vector<Follower::Slot> &slots, const std::vector<Follower::Hop> &hops) {
     if (st.locked && st.locks != _locks) // (the last answer of the link before is more than a second old)
-      _locks = st.locks, _says.rate(st.rate_hz), _rx.answers_head(_says.head()), _on = {{0, _sync}}, _last = {}, _given = _good = 0;
+      _locks = st.locks, _says.rate(st.rate_hz), _rx.answers_head(_says.head()), _on = {{0, Follower::waits_on(_ota)}}, _last = {}, _given = _good = 0;
     for (const auto &h : hops)
       if (h.at)
         _on.push_back({h.at, h.channel});
     for (const auto &s : slots) {
       _last = s;
-      if (s.ok && s.sure)
-        _good = s.at, _says.heard(s.at, mode_for(st.rate_hz)->bytes == kFullBytes ? s.full : s.bytes, s.nonce, st.tlm_ratio, !st.switches);
+      if (surely_the_radio(s, _ota))
+        _good = s.at, _says.heard(s.at, mode_for(st.rate_hz)->bytes == kFullBytes ? s.full : s.bytes, s.nonce, st.tlm_ratio, !s.switches);
     }
     while (_on.size() > 1 && _on[1].at < _last.at)
       _on.pop_front();
@@ -328,7 +328,7 @@ private:
   // s. kAfter: from the end of the packet before; kBefore: the slot (a real one: 0.2 ms); kAhead, kLate: from when to when it is handed to the chip, by the samples
   // that have come in, which are some 2 ms old
   static constexpr double kAfter = wsdr::Cyw43Rx::kTurn + 0.05e-3, kBefore = 0.25e-3, kAhead = 12e-3, kLate = 4e-3;
-  const int _sync;
+  const int _ota;
   wsdr::Cyw43Rx &_rx;
   Commands &_commands;
   wsdr::Cyw43Answers _cfg;
@@ -353,7 +353,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   for (int k = 0; k < kChannels; k++)
     c.centres_mhz.push_back(2400 + k); // (whole MHz: a channel's centre is 0.4 above)
   Gain gain;
-  c.first = sync_channel(ota), c.gain = gain.step;
+  c.first = Follower::waits_on(ota), c.gain = gain.step;
   Follower link(uid, wsdr::Cyw43Rx::kFs, 0.4e6, ota);
   Unpacker unpack(ota);
   wsdr::Cyw43Rx rx;
@@ -395,7 +395,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
     for (const auto &s : slots) {
       const bool other = gain.slot(s);
       change |= other;
-      if (!s.ok || !s.sure)
+      if (!surely_the_radio(s, ota))
         continue;
       last = s;
       if (s.model != from)
@@ -405,18 +405,18 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
         continue;
       }
       if (s.type == kSync)
-        unpack.sync(st.switches), halves = 0;
+        unpack.sync(s.switches), halves = 0;
       crsf::Channels ch;
       const bool full = mode_for(st.rate_hz)->bytes == kFullBytes; // (its bytes are not all in s.bytes, nor is what kind it is)
       if (ota == 4 && full && packet_type(s.full) == kSticks && s.full[0] & 0x40) {
         more = more || ++halves > 2;
         continue;
       }
-      if (full ? packet_type(s.full) != kSticks || !unpack.full(s.full, st.switches, ch) : s.type != kSticks || !unpack.packet(s.bytes, s.nonce, st.tlm_ratio, seed, ch, st.switches))
+      if (full ? packet_type(s.full) != kSticks || !unpack.full(s.full, s.switches, ch) : s.type != kSticks || !unpack.packet(s.bytes, s.nonce, st.tlm_ratio, seed, ch, s.switches))
         continue;
       if (!full)
         ch[12] = crsf::kMid;
-      if (!full || !st.switches) { // (else the radio sends all 16)
+      if (!full || !s.switches) { // (else the radio sends all 16)
         // 15 and 16 as ExpressLRS's receivers have them: quality 0 to 100 %, level -117 to -50 dBm
         if (ota == 3) // (in version 4 it says "armed")
           ch[13] = crsf::kMid;

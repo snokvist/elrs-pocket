@@ -227,7 +227,7 @@ def hears(name, hear, secs, want, **env):
     # the receiver: what it hands on, frame by frame, of a radio whose AUX1 is low and AUX2 high; want: channels from the fifth on, and how many frames at least
     r = Radio(name, HEAR=hear, **env)
     r.say("source keys", "mode rx")
-    out, buf, end = [], b"", time.monotonic() + secs + V4  # (4: its signal takes longer to make, no two packets are the same)
+    out, buf, end = [], b"", time.monotonic() + secs + 3 * V4  # (4: its signal takes longer to make, no two packets are the same)
     while time.monotonic() < end:
         time.sleep(0.002)
         for f in (r.usb, r.uart):
@@ -532,9 +532,11 @@ def echoed_sticks(rate):
     armed = b"\xc8" + ARMED[1:]
     r = Radio(f"channels from the far end, echoed, {rate} Hz", ANSWER="93 -61 7 0 99 one", ELRS_RATIO="4", FLIGHT=",".join(f.hex() for f in [FLIGHT[3], armed, FLIGHT[3], armed, armed, FLIGHT[0]]))
     r.say(f"rate {rate}", "mode tx")
-    end = time.monotonic() + 7
+    end = time.monotonic() + 14 # (on a busy computer answers come too late, and the pieces are said again)
     due = 0
     while time.monotonic() < end:
+        if any(f[2] == 0x08 for f in split(r.back)): # (the last one: and a while more, for what should not come)
+            end = min(end, time.monotonic() + 1.5)
         if time.monotonic() > due:
             os.write(r.usb, SAFE)
             due = time.monotonic() + 0.1

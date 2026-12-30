@@ -48,7 +48,18 @@ private:
   bool _sixteen = false, _both = false, _doubt = false; // _both: the second set has come since the last sync packet
 };
 
+// ExpressLRS's version, 3 or 4. In 4 the sync channel is another, the CRC's seed has the version in it, the CRC of every packet but a sync packet takes in the link's
+// packet counter, and a sync packet has other fields
+inline int sync_channel(int ota) { return ota == 4 ? studio::elrs::kSyncChannel4 : studio::elrs::kSyncChannel; }
+// What the CRC of a sync packet begins with: all 16 bits, at the rates with 13 bytes; at the others the low 14 (link_seed)
+inline uint16_t seed16(const studio::elrs::Uid &u, int ota = 3) { return static_cast<uint16_t>((u[4] << 8 | u[5]) ^ (ota == 4 ? 4 << 8 : 3)); }
+// A rate's number in version 4's sync packets
+inline int rate_number4(int rate_hz) { return rate_hz == 500 ? 29 : rate_hz == 333 ? 28 : rate_hz == 250 ? 27 : rate_hz == 150 ? 24 : rate_hz == 100 ? 23 : 21; }
 uint16_t link_seed(const studio::elrs::Uid &uid, int ota = 3);
+// Can a packet with sticks be the receiver's answer? In version 4 that has the type, the channel and the checksum of one. The follower tells them apart by their time
+// and by the telemetry ratio, and for certain neither does: a receiver can be late, and miss what the ratio is now. But an answer always has an even number, which is in its
+// checksum: what has an odd one is the radio's. So are sync packets
+inline bool surely_the_radio(const studio::elrs::Follower::Slot &s, int ota) { return s.ok && (ota == 3 || s.nonce % 2 || s.type == studio::elrs::kSync); }
 
 // The rates it can send at. 100 and 333 Hz are ExpressLRS's "Full" ones: packets of 13 bytes, nine channels in each
 constexpr int kRates[] = {50, 100, 150, 250, 333, 500};
