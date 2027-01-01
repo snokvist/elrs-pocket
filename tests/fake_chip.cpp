@@ -353,7 +353,7 @@ std::vector<int8_t> heard() {
         const uint8_t s[7] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>((rate == 500 ? 4 : rate == 333 ? 5 : rate == 250 ? 6 : rate == 50 ? 9 : 8) << 4 | code << 1 | (channels == 16 || !channels)), uid[3], uid[4], static_cast<uint8_t>(uid[5] ^ (model < 0 ? 0 : ~model & 63))};
         std::copy(s, s + 7, b), spam -= spam > 0;
         if (g_ota == 4)
-          b[4] = static_cast<uint8_t>((s[3] & 15) | (to != rate)), b[3] = static_cast<uint8_t>(rate_number4(to));
+          b[4] = static_cast<uint8_t>((s[3] & 15) | (to != rate)), b[3] = static_cast<uint8_t>(number4(to));
       } else if (full) {
         const bool other = (second && set != 8) || (strays && k % strays == 1);
         second ^= !(ratio && (k & 255) % static_cast<unsigned>(ratio) == 0), b[0] = static_cast<uint8_t>((other ? 0x40 : 0) | (whose == 5 ? 0x80 : 0));

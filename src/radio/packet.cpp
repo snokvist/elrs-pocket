@@ -320,7 +320,7 @@ void Packer::sync(uint8_t *b, uint8_t index, unsigned k, int rate_hz) const {
     code++;
   const int how = code << 1 | !is_full(rate_hz);
   const bool v4 = _ota == 4;
-  const uint8_t y[7] = {kSync, index, static_cast<uint8_t>(k), static_cast<uint8_t>(v4 ? rate_number4(rate_hz) : number_of(rate_hz) << 4 | how), v4 ? static_cast<uint8_t>(how) : _uid[3], _uid[4], _uid[5]};
+  const uint8_t y[7] = {kSync, index, static_cast<uint8_t>(k), static_cast<uint8_t>(v4 ? number4(rate_hz) : number_of(rate_hz) << 4 | how), v4 ? static_cast<uint8_t>(how) : _uid[3], _uid[4], _uid[5]};
   std::copy(y, y + 7, b);
 }
 
