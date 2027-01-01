@@ -485,11 +485,11 @@ FLIGHT = [crsf(0x08, bytes([0, 164, 0, 123, 0, 4, 226, 62])), crsf(0x21, b"ANGLE
           crsf(0x7A, bytes(range(58))), crsf(0x09, b"\1\2"), crsf(0x08, bytes([0, 158, 0, 99, 1, 0, 0, 7])), crsf(0x21, b"!DIS*\0")]
 
 
-def flight(rate, ratio, yes, no, **more):
-    # what the flight controller says comes to the radio whole, once, and in its order, whatever answers are lost; and to nobody else
+def flight(rate, ratio, yes, no, secs=9, **more):
+    # what the flight controller says comes to the radio whole, once, and in its order, whatever answers are lost; and to nobody else. secs: twice what it takes, or near it
     r = Radio(f"flight data at {rate} Hz, {no} of {yes + no} answers missing", ANSWER="93 -61 7 0 99 one", ANSWER_TURNS=f"{yes} {no}", ELRS_RATIO=str(ratio), FLIGHT=",".join(f.hex() for f in FLIGHT), **more)
     r.say(f"rate {rate}", "mode tx")
-    r.feed(SAFE, 9)
+    r.feed(SAFE, secs)
     r.say("mode off")
     r.feed(SAFE, 0.8)
     r.check(not r.lines("held"), f"{len(r.lines('held'))} times a packet could have gone out with the bit turned back")
@@ -842,8 +842,8 @@ tests += [models_new_phrase] + [lambda a=a: models(*a) for a in EIGHT((
     ("accepted meanwhile", "500 0 4.5", "5", "none", 3, OTHER + ["state locked"], 200, "5"), ("no more accepted", "500 0 5", "2", "2", 3, ["model 2", "state locked", "state other"], 150, "none")))]
 tests += [lambda q=q: answered(q) for q in RATIO] + [lambda: answered(500, gone=True), lambda: answered(100, gone=True), lambda: answered(250, phrase="two"), lambda: answered(333, phrase="two"), lambda: answered(500, off=True)]
 # (Version 4: its pieces have 5 bytes and 1 in turns, so the bit has to be back before the next answer, or both sides count them differently. It always is at the ratios
-# this program uses; the "Full" rates of version 3 are the same)
-tests += [lambda a=a: flight(*a) for a in (((50, 4, 5, 0), (250, 16, 5, 2), (500, 32, 5, 2), (100, 8, 5, 0), (333, 16, 5, 1)) if V4 else ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 8, 5, 0), (333, 4, 1, 3)))]
+# this program uses; the "Full" rates of version 3 are the same. At 50 Hz it takes 2 or 3 packets, now and then 5: 1 in 4 is too often there)
+tests += [lambda a=a: flight(*a) for a in (((50, 8, 5, 0, 15), (250, 16, 5, 2), (500, 32, 5, 2), (100, 8, 5, 0), (333, 16, 5, 1)) if V4 else ((50, 2, 5, 0), (250, 4, 5, 2), (500, 8, 3, 2), (100, 8, 5, 0), (333, 4, 1, 3)))]
 tests += [lambda q=q: unfit(q) for q in (333, 500)]
 tests += [deaf, loud, flight_other_size, lambda: not_ours("a short burst", 14, BURST="1700"), lambda: not_ours("somebody loud", 14, OTHER="1", ANSWER_TURNS="3 2", LOUD="-9")]
 tests += [lambda q=q: bit_stays(q) for q in (250, 333, 500)] + [lambda q=q: mirrored(q) for q in (250, 333, 500)]
