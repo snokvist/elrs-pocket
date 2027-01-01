@@ -400,6 +400,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   uint64_t half = 0; // the last one's sample
   bool more = false; // .. and there were three
   unsigned locks = 0;
+  int quality = 0;
   while (on(Doing::Rx, turn)) {
     const auto b = reader.next();
     commands.check();
@@ -411,7 +412,11 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
     slots.clear(), hops.clear();
     link.feed(x.data(), x.size(), slots, hops), fed += x.size();
     const double t = now_s();
-    const auto st = link.status();
+    auto st = link.status();
+    // (A new lock without a loss before it begins to count anew: 0 % would say that there is no link. The last one holds until ten slots have come)
+    if (!st.locked || !quality || st.sent >= 10)
+      quality = st.locked ? st.quality : 0;
+    st.quality = quality;
     // (dBm: from one access point's level as its own driver gave it; good to some 5 dB)
     const auto dbm = [&] { return static_cast<double>(last.dbfs) - 3 * (gain.step - 14) - 36; };
     bool change = !st.locked && gain.searching(t);
