@@ -4,7 +4,7 @@ Copies, so that this repository builds by itself. Nothing is fetched. The rest i
 
 | Folder | From | Commit | |
 |---|---|---|---|
-| `fpvnow/` | [snokvist/fpvNOW](https://github.com/snokvist/fpvNOW) | `00a9ab3c` | The ExpressLRS decoder and the hop follower. GPL-2.0-only. Not changed here |
+| `fpvnow/` | [snokvist/fpvNOW](https://github.com/snokvist/fpvNOW) | `1b805691` | The ExpressLRS decoder and the hop follower. GPL-2.0-only. Not changed here |
 | `edgetx-sounds/` | [EdgeTX/edgetx-sdcard-sounds](https://github.com/EdgeTX/edgetx-sdcard-sounds), `SOUNDS/en` | `dee92eb5` | Nine of its words. Changed here on 2026-12-28: the silence before and after them cut off, and written as 16-bit WAV at 16 kHz. GPL-2.0 |
 | `../chip/` | [snokvist/waybeam-sdr](https://github.com/snokvist/waybeam-sdr), `cypress/` and `src/cyw43*` | `95ff7b69` | The Wi-Fi chip's programs and scripts. Since then changed here: one class for the way to the chip, the transmitter's sender in C++, and `cyw43_host.*` in place of the driver patch. GPL-2.0-only; `cyw43_host.cpp` follows Linux's brcmfmac in which registers it uses, and in which order: ISC, `../LICENSES/brcmfmac-ISC.txt`; from [cyw43-fun](https://github.com/MakerClassCZ/cyw43-fun): MIT, `../chip/firmware/LICENSE.cyw43-fun` |
 | `../src/app/fb.*`, `lease.*`, `font_data.h` | [snokvist/wsdr-pocket](https://github.com/snokvist/wsdr-pocket) | `c175d95` | The screen. GPL-2.0-only; the font is Terminus Font, SIL Open Font License 1.1: `../LICENSES/Terminus-OFL-1.1.txt` |

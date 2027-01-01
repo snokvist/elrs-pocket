@@ -275,11 +275,13 @@ public:
   const wsdr::Cyw43Answers &config() const { return _cfg; }
   // What the follower says
   void heard(const Follower::Status &st, const std::vector<Follower::Slot> &slots, const std::vector<Follower::Hop> &hops) {
-    if (st.locked && st.locks != _locks) // (the last answer of the link before is more than a second old)
-      _locks = st.locks, _says.rate(st.rate_hz), _rx.answers_head(_says.head()), _on = {{0, Follower::waits_on(_ota)}}, _last = {}, _given = _good = 0;
-    for (const auto &h : hops)
-      if (h.at)
-        _on.push_back({h.at, h.channel});
+    if (st.locked && st.locks != _locks) // (a radio whose counter went on is a new link at once: the last answer given before can still be on its way, so _given stays)
+      _locks = st.locks, _says.rate(st.rate_hz), _rx.answers_head(_says.head()), _on = {{0, Follower::waits_on(_ota)}}, _last = {}, _good = 0;
+    for (const auto &h : hops) {
+      if (!h.at) // (at once, and those before it are void)
+        _on.clear();
+      _on.push_back({h.at, h.channel});
+    }
     for (const auto &s : slots) {
       _last = s;
       if (surely_the_radio(s, _ota))
@@ -397,6 +399,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   int halves = 0;
   uint64_t half = 0; // the last one's sample
   bool more = false; // .. and there were three
+  unsigned locks = 0;
   while (on(Doing::Rx, turn)) {
     const auto b = reader.next();
     commands.check();
@@ -412,6 +415,8 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
     // (dBm: from one access point's level as its own driver gave it; good to some 5 dB)
     const auto dbm = [&] { return static_cast<double>(last.dbfs) - 3 * (gain.step - 14) - 36; };
     bool change = !st.locked && gain.searching(t);
+    if (st.locked && st.locks != locks) // (also without a loss before it: a radio that began anew can have other switches, and another number of channels)
+      locks = st.locks, unpack.forget(), halves = 0;
     for (const auto &s : slots) {
       const bool other = gain.slot(s);
       change |= other;

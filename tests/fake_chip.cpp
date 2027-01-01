@@ -7,7 +7,7 @@
 // change to 50 Hz. HEAR="RATE CHANNELS SECONDS, .." (8, 12, 16; 0: "hybrid"): what it hears of a radio with the phrase "one"; one part after the other, at the same
 // rate as one link: the next sync packet of the hop order says that it is another number of channels.
 // RATIO: that radio leaves one slot in so many free, and what the program answers in them is said: "answer US CHANNEL RIGHT HEX", US: how long after the slot begins
-// (negative: before), RIGHT: 1 when it is on the slot's channel, whole, and lies between the radio's packets. "answer nowhere" for one that is in no such slot, "answer-after MS": so long after the last one, when the radio has gone. HEAR's other rates count too
+// (negative: before), RIGHT: 1 when it is on the slot's channel, whole, and lies between the radio's packets. "answer nowhere" for one that is in no such slot, "answer-after MS": so long after the last one, when the radio has gone. "answer-close": less than a slot after the one before. HEAR's other rates count too
 // ANSWER="QUALITY LEVEL SNR FROM TO PHRASE": a receiver with that phrase answers in the slots left out for it ("ear SLOT"), from so many seconds after the
 // first of them on, until then. Every second answer is about something else, the first one too.
 // FLIGHT="HEX,HEX,..": what its flight controller has said, one frame after the other; it goes on when the stick packets say that a piece
@@ -21,6 +21,7 @@
 // is any after it. Read as sticks it would say armed. BOOST_HEARD: all sync packets are heard, and say nothing of it: it is the receiver that has missed one.
 // GOES_TO: (version 4) what it says at any other rate is to go on at this one, with "hybrid" switches, as TRANSMIT does before it begins.
 // STRAYS=N: (version 4, 8 channels) one packet in N says that it is of the second set, as a damaged one can; and after a second no sync packet comes any more.
+// SLIP=N: in the middle of each part of HEAR its counter goes on by N at once, as if samples had been lost that nobody counted.
 // HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
 #include <bit>
@@ -336,6 +337,8 @@ std::vector<int8_t> heard() {
     const unsigned hop = static_cast<unsigned>(m.hop_every), more = static_cast<unsigned>(given("BOOST")), from = more ? (k + static_cast<unsigned>(secs * rate / 2)) / hop * hop : ~0u;
     const unsigned strays = static_cast<unsigned>(given("STRAYS")), begun = k;
     for (const unsigned end = k + static_cast<unsigned>(secs * rate); k < end; k++) {
+      if (k == begun + (end - begun) / 2)
+        k += static_cast<unsigned>(given("SLIP"));
       const unsigned index = k / static_cast<unsigned>(m.hop_every) % kHopLength;
       uint8_t b[kFullBytes] = {0};
       // Channel n has the value v[n], a multiple of 8. AUX1 is low, AUX2 high: one taken for the other says armed
@@ -585,6 +588,10 @@ bool Cyw43Rx::answer_at(uint64_t sample, const Cyw43TxPacket &p) {
   if (!_answers)
     return SAY("answer unasked\n"), true;
   static const auto los = Packer("one", 50, 0, g_ota).los();
+  static uint64_t before = 0;
+  if (!g_free.empty() && sample < before + static_cast<uint64_t>(4.5 * g_free.front().m->slot_us)) // (the chip sends them in order, and one needs its time)
+    SAY("answer-close\n");
+  before = sample;
   for (const Free &f : g_free) {
     const double us = (static_cast<double>(sample) - static_cast<double>(f.at)) / 5, burst = 1e6 * f.m->burst_s(), silence = f.m->slot_us - burst;
     if (std::abs(us) > f.m->slot_us / 2.0)
