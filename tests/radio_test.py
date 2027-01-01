@@ -802,6 +802,8 @@ tests += [lambda: hears("samples left out", "500 0 2", 3.5, [(HYBRID, 500)], LAP
 LOST = lambda l: l[:10] + [None, None]  # (some packets do not come: the quality, channel 15, goes down)
 if V4:
     tests += [lambda: hears("told at 100 Hz to go on at 50", "100 8 2, 50 0 6", 11, [(L8, 0), (HYBRID, 110)], GOES_TO="50")]
+    # three packets of a second set that never was, 1.5 s apart, and no sync packet between: no reason to stop
+    tests += [lambda: hears("damaged packets, as of 12 channels", "333 8 9", 10.5, [(LOST(L8), 2400)], STRAYS="512")]
     tests += [lambda a=a: too_many(*a) for a in ((12, 333), (16, 333), (12, 100), (16, 100))] + [lambda a=a, n=n, m=m: hears(f"{a[0]}, and 1 in {n} is a real receiver's{', that missed it' if m else ''}", *a[1:], RATIO="64", BOOST=str(n), **m) for m in ({}, {"BOOST_HEARD": "1"}) for n in (2, 4) for a in (
         ("hears 8 channels", "333 8 5", 6.5, [(LOST(L8), 1200)]), ("hears 100 Hz", "100 8 8", 9.5, [(LOST(L8), 550)]),
         ("hears 500 Hz", "500 0 4", 5.5, [(LOST(HYBRID), 1500)]), ("hears 50 Hz", "50 0 8", 9.5, [(LOST(HYBRID), 280)]))]

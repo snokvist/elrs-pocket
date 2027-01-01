@@ -20,6 +20,7 @@
 // BOOST: (version 4) in the second half of each part of HEAR one packet in so many is a real receiver's answer; the sync packet that said so was not heard, nor
 // is any after it. Read as sticks it would say armed. BOOST_HEARD: all sync packets are heard, and say nothing of it: it is the receiver that has missed one.
 // GOES_TO: (version 4) what it says at any other rate is to go on at this one, with "hybrid" switches, as TRANSMIT does before it begins.
+// STRAYS=N: (version 4, 8 channels) one packet in N says that it is of the second set, as a damaged one can; and after a second no sync packet comes any more.
 // HELD_AT=packets: each time between the two parts of what is handed over in one go, when the first says disarmed and what lies in the second's place armed.
 #include <atomic>
 #include <bit>
@@ -333,6 +334,7 @@ std::vector<int8_t> heard() {
     const bool mirrored = !(uid[5] & 1), full = m.bytes == kFullBytes;
     const int to = given("GOES_TO") ? given("GOES_TO") : rate;
     const unsigned hop = static_cast<unsigned>(m.hop_every), more = static_cast<unsigned>(given("BOOST")), from = more ? (k + static_cast<unsigned>(secs * rate / 2)) / hop * hop : ~0u;
+    const unsigned strays = static_cast<unsigned>(given("STRAYS")), begun = k;
     for (const unsigned end = k + static_cast<unsigned>(secs * rate); k < end; k++) {
       const unsigned index = k / static_cast<unsigned>(m.hop_every) % kHopLength;
       uint8_t b[kFullBytes] = {0};
@@ -346,13 +348,14 @@ std::vector<int8_t> heard() {
         for (size_t j = 0; j < 5; j++)
           b[at + j] = static_cast<uint8_t>(w >> (8 * j));
       };
-      if ((seq[index] == sync_channel(g_ota) || spam) && (k % static_cast<unsigned>(m.hop_every) == 1 || k % static_cast<unsigned>(m.hop_every) == 2)) { // (two, as a radio that hears nobody)
+      const bool quiet = strays && k > begun + static_cast<unsigned>(rate);
+      if (!quiet && (seq[index] == sync_channel(g_ota) || spam) && (k % static_cast<unsigned>(m.hop_every) == 1 || k % static_cast<unsigned>(m.hop_every) == 2)) { // (two, as a radio that hears nobody)
         const uint8_t s[7] = {kSync, static_cast<uint8_t>(index), static_cast<uint8_t>(k), static_cast<uint8_t>((rate == 500 ? 4 : rate == 333 ? 5 : rate == 250 ? 6 : rate == 50 ? 9 : 8) << 4 | code << 1 | (channels == 16 || !channels)), uid[3], uid[4], static_cast<uint8_t>(uid[5] ^ (model < 0 ? 0 : ~model & 63))};
         std::copy(s, s + 7, b), spam -= spam > 0;
         if (g_ota == 4)
           b[4] = static_cast<uint8_t>((s[3] & 15) | (to != rate)), b[3] = static_cast<uint8_t>(rate_number4(to));
       } else if (full) {
-        const bool other = second && set != 8;
+        const bool other = (second && set != 8) || (strays && k % strays == 1);
         second ^= !(ratio && (k & 255) % static_cast<unsigned>(ratio) == 0), b[0] = static_cast<uint8_t>((other ? 0x40 : 0) | (whose == 5 ? 0x80 : 0));
         four(1, set == 16 && other ? 8 : 0, 1), four(6, set == 16 ? (other ? 12 : 4) : (other ? 9 : 5) - (g_ota == 4), 1);
       } else {
