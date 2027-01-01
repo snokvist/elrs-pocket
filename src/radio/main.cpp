@@ -375,7 +375,10 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   int from = -1, told_model = -2; // whose packets unpack has had; what has been said
   int old = 0; // so many packets may still be the last model's: a radio says the new one in three sync packets at once, before its sticks have changed
   Follower::Slot last;
-  int halves = 0; // packets of more than 8 channels since the last sync packet, in version 4 (one or two can be damaged ones)
+  // Packets of more than 8 channels since the last sync packet, in version 4, each within a second of the one before: one or two can be damaged ones, and an armed
+  // radio may send no sync packet for a whole flight, in which single ones would add up
+  int halves = 0;
+  uint64_t half = 0; // the last one's sample
   bool more = false; // .. and there were three
   while (on(Doing::Rx, turn)) {
     const auto b = reader.next();
@@ -409,7 +412,8 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
       crsf::Channels ch;
       const bool full = mode_for(st.rate_hz)->bytes == kFullBytes; // (its bytes are not all in s.bytes, nor is what kind it is)
       if (ota == 4 && full && packet_type(s.full) == kSticks && s.full[0] & 0x40) {
-        more = more || ++halves > 2;
+        halves = static_cast<double>(s.at - half) < wsdr::Cyw43Rx::kFs ? halves + 1 : 1, half = s.at;
+        more = more || halves > 2;
         continue;
       }
       if (full ? packet_type(s.full) != kSticks || !unpack.full(s.full, s.switches, ch) : s.type != kSticks || !unpack.packet(s.bytes, s.nonce, st.tlm_ratio, seed, ch, s.switches))
