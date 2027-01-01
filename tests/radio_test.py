@@ -229,11 +229,12 @@ def left_out(r, ring=4096, since=""):
     r.check(said == [f"left out by the filter: {r.env.get('LAPPED', 0)} times{since}, at most 70 of {ring} behind; by the CPU: 0 times, at most 0 of {ring} behind"], f"of samples left out it says {said}")
 
 
-def hears(name, hear, secs, want, **env):
-    # the receiver: what it hands on, frame by frame, of a radio whose AUX1 is low and AUX2 high; want: channels from the fifth on, and how many frames at least
+def hears(name, hear, secs, want, gap=None, **env):
+    # the receiver: what it hands on, frame by frame, of a radio whose AUX1 is low and AUX2 high; want: channels from the fifth on, and how many frames at least;
+    # gap: never so long without one, in s
     r = Radio(name, HEAR=hear, **env)
     r.say("source keys", "mode rx")
-    out, buf, end = [], b"", time.monotonic() + secs + 3 * V4  # (4: its signal takes longer to make, no two packets are the same)
+    out, at, buf, end = [], [], b"", time.monotonic() + secs + 3 * V4  # (4: its signal takes longer to make, no two packets are the same)
     while time.monotonic() < end:
         time.sleep(0.002)
         for f in (r.usb, r.uart):
@@ -245,6 +246,7 @@ def hears(name, hear, secs, want, **env):
         while len(buf) > 2 and len(buf) >= buf[1] + 2:
             f, buf = buf[:buf[1] + 2], buf[buf[1] + 2:]
             if f[2] == 0x16:
+                at.append(time.monotonic())
                 out.append(tuple(int.from_bytes(f[3:25], "little") >> 11 * i & 2047 for i in range(16)))
     sticks = [600, 704, 184, 800]
     r.check(all(abs(a - b) < 3 for c in out for a, b in zip(c, sticks)), f"wrong sticks: {[c[:5] for c in out if any(abs(a - b) > 2 for a, b in zip(c, sticks))][:4]}")
@@ -254,6 +256,8 @@ def hears(name, hear, secs, want, **env):
         n = sum(all(b is None or abs(a - b) < 9 for a, b in zip(c[4:], aux)) for c in out)
         r.check(n >= least, f"{n} frames of {len(out)} with {aux}; others: {[c[4:] for c in out][:: max(1, len(out) // 5)]}")
     r.check(not r.lines("error"), f"it says {r.lines('error')}")
+    longest = max([b - a for a, b in zip(at, at[1:])] or [9])
+    r.check(gap is None or longest < gap, f"{longest:.2f} s without a frame")
     odd = sum(not any(all(b is None or abs(a - b) < 9 for a, b in zip(c[4:], aux)) for aux, _ in want) for c in out)
     r.check(odd <= len(want) - 1, f"{odd} frames as none of them")
     r.end()
@@ -279,9 +283,11 @@ def all_near(c, want):
     return all(b is None or abs(a - b) < 9 for a, b in zip(c, want))
 
 
-def answers(name, hear, ratio, secs, least, order="on", models="-1", wanted="none", says=(), stop=False):
+def answers(name, hear, ratio, secs, least, order="on", models="-1", wanted="none", says=(), stop=False, slip=0):
     # the receiver answers the radio: in each slot left free, on its channel, between its packets; and in no other. says: frames from a flight controller, at the UART
-    r = Radio(name, HEAR=hear, RATIO=str(ratio), MODELS=models)
+    # slip: its counter goes on by so much at once; until its next sync packet says so, a second later at most, they are in other slots.
+    # (Version 4 reads nothing until then, and turns the gain down: what it hears here does not get weaker by that, so it seems to be stronger)
+    r = Radio(name, HEAR=hear, RATIO=str(ratio), MODELS=models, SLIP=str(slip))
     r.say("source keys", f"models {wanted}", f"answer {order}", "mode rx")
     end = time.monotonic() + secs + V4
     while time.monotonic() < end:
@@ -290,6 +296,11 @@ def answers(name, hear, ratio, secs, least, order="on", models="-1", wanted="non
         r.say("mode off")
         r.feed(None, 0.3)
     got = r.lines("answer")
+    r.check(not r.lines("answer-close"), f"{len(r.lines('answer-close'))} answers too soon after the one before")
+    if slip:
+        bad = [t for t, a in got if len(a) < 4 or a[2] != "1"]
+        r.check(bad and bad[-1] - bad[0] < 1.3 and got[-1][0] - bad[-1] > 1, f"wrong ones from {bad[:1]} to {bad[-1:]}, the last at {got[-1:]}")
+        got = [(t, a) for t, a in got if t > bad[-1]] if bad else got
     r.check(bool(r.lines("answering")) == (order == "on" and models in ("-1", wanted)), f"it says {r.lines('answering')[:2]}")
     after = [float(a[0]) for _, a in r.lines("answer-after")]
     r.check(not after or max(after) < 600, f"it goes on for {max(after or [0])} ms after the radio's last packet")
@@ -303,7 +314,7 @@ def answers(name, hear, ratio, secs, least, order="on", models="-1", wanted="non
     r.check(all(x[0] & 3 < 2 if V4 else x[0] & 3 == 3 for x in b), "one that is no answer")
     link = lambda x: x[0] & 3 == 0 if V4 else x[0] & 4 if full else x[1] & 3 == 1
     stats = [x[1:5] if full else x[2:6] for x in b if link(x)]
-    r.check(not least or (stats and all(20 < s[0] < 100 and s[1] == s[0] | 128 and s[2] <= 100 for s in stats) and stats[-1][2] > 90), f"it says {[s.hex() for s in stats[::9]]}")
+    r.check(not least or (stats and all((20 if not slip else 9) < s[0] < 100 and s[1] == s[0] | 128 and s[2] <= 100 for s in stats) and stats[-1][2] > 90), f"it says {[s.hex() for s in stats[::9]]}")
     if says:  # (this radio never says that a piece has come: always the first one, or a new beginning)
         pieces = [x for x in b if (x[0] >> 3 != 30 if full else x[1] & 127 != 126 if V4 else x[1] & 3 == 2)]
         at = lambda x: (5 if link(x) else 1, 11) if full else (6 if link(x) else 2, 7)
@@ -798,6 +809,8 @@ tests += [lambda a=a: hears(*a) for a in EIGHT((
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)])))]
 tests += [lambda: hears("samples left out", "500 0 2", 3.5, [(HYBRID, 500)], LAPPED="3")]
+# The radio's counter goes on by itself: found again with the next sync packet, and without waiting for one more. Until then packets of version 3 are read at 333 Hz; in version 4 none is
+tests += [lambda a=a: hears(f"its counter goes on, {a[0].split()[0]} Hz", a[0], 7.5, [(a[1][:10] + [None, None], a[2])], gap=1.5 if V4 else 0.5, SLIP="1") for a in (("333 8 6", L8, 1400), ("250 0 6", HYBRID, 900), ("500 0 6", HYBRID, 2000))]
 # A real receiver's answers where RECEIVE does not expect them: never sticks, never armed; and the sticks go on
 LOST = lambda l: l[:10] + [None, None]  # (some packets do not come: the quality, channel 15, goes down)
 if V4:
@@ -816,6 +829,7 @@ tests += [lambda a=a: answers(*a) for a in (
     ("no answers when they are off", "500 0 2.5", 8, 4, 0, "off"), ("no answers when the radio wants none", "500 0 2.5", 0, 4, 0),
     ("no answers for another model", "500 0 2.5", 8, 4, 0, "on", "5", "2"), ("answers for the model that is wanted", "500 0 2.5", 8, 4, 80, "on", "5", "5"),
     ("answers with a battery", "500 0 2.5", 4, 4, 180, "on", "-1", "none", (BATTERY,)), ("answers with a battery, 333 Hz", "333 8 2.5", 4, 4, 120, "on", "-1", "none", (BATTERY,)))]
+tests += [lambda a=a: answers(f"answers 1 in {a[1]}, and its counter goes on, {a[0].split()[0]} Hz", a[0], a[1], 7, a[2], slip=1) for a in (("333 8 6", 8, 60), ("250 0 6", 8, 40), ("500 0 6", 8, 90), ("500 0 6", 2, 300), ("333 8 6", 2, 200))]
 tests += [models_new_phrase] + [lambda a=a: models(*a) for a in EIGHT((
     ("another model", "500 0 2.5", "5", "none", 4, OTHER, 0), ("another model, 333 Hz", "333 8 2.5", "5", "3 62", 4, OTHER, 0),
     ("the model that is wanted", "500 0 2.5", "5", "3 5", 4, ["model 5", "state locked"], 700), ("Model Match off", "500 0 2.5", "-1", "3", 4, OURS, 700),
