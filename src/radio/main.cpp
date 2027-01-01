@@ -339,6 +339,23 @@ private:
   uint64_t _given = 0, _good = 0; // where the last answer begins, and the last packet that was read
 };
 
+// Samples that the chip left out without a word: a packet they are missing from is damaged. Its filter program says it only once it has stopped, and how often,
+// not when; and each answer clears its count, as sending uses the same memory. The CPU's count is of the whole time
+void say_left_out(wsdr::Cyw43Rx &rx, bool answers) {
+  try {
+    const auto s = rx.stats();
+    const int ring = answers ? 1024 : 4096;
+    const char *since = s.sent || s.left ? " since the last answer" : "";
+    if (!s.chip_behind) // (it is always some samples behind)
+      std::fprintf(stderr, "receive: samples left out by the filter: not known%s; by the CPU: %u times, at most %u of %d behind\n", since, s.move_late, s.move_behind, ring);
+    else
+      std::fprintf(stderr, "receive: samples left out by the filter: %u times%s, at most %u of %d behind; by the CPU: %u times, at most %u of %d behind\n", s.chip_late, since,
+                   s.chip_behind, ring, s.move_late, s.move_behind, ring);
+  } catch (const std::exception &e) { // (RECEIVE has ended well all the same)
+    std::fprintf(stderr, "receive: samples left out: not known, %s\n", e.what());
+  }
+}
+
 void receive(const std::string &phrase, unsigned turn, Ports &ports, double &since) { // since: when the samples began to come
   bool answers;
   int ota;
@@ -461,6 +478,7 @@ void receive(const std::string &phrase, unsigned turn, Ports &ports, double &sin
   }
   commands.end();
   rx.stop(); // (the reader's last read ends by itself then)
+  say_left_out(rx, answers);
 }
 
 // What the receiver answers, from the samples of the slots left out for it. One thread takes them from the chip, one reads them

@@ -121,4 +121,4 @@ As with a radio in the hands, by the board's own speaker (its volume: the board'
 | "the chip is too hot" | it stops at 85 °C by its own sensor. Let it cool down |
 | "The Wi-Fi did not come back" | restart the board |
 
-What the radio part says besides: `journalctl -u 'elrs-pocket@*'`. Which version it is: `dpkg -s elrs-pocket`.
+What the radio part says besides: `journalctl -u 'elrs-pocket@*'`. When RECEIVE ends it says there how often the Wi-Fi chip left samples out, which damages packets: it should be 0 times. With answers on, one of the two counts is only of the time since the last answer. Which version it is: `dpkg -s elrs-pocket`.

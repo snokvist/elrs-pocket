@@ -607,6 +607,8 @@ bool Cyw43Rx::answer_at(uint64_t sample, const Cyw43TxPacket &p) {
 Cyw43Rx::Stats Cyw43Rx::stats() {
   Stats s;
   s.sent = _asked, s.temp = given("HOT") ? 90 : 40;
+  if (!_running) // (as the chip: not before it has stopped)
+    s.chip_behind = 70, s.chip_late = static_cast<unsigned>(given("LAPPED"));
   return s;
 }
 } // namespace wsdr

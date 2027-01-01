@@ -223,6 +223,12 @@ def held_up_at_change(ms):
     r.end()
 
 
+def left_out(r, ring=4096, since=""):
+    # what it says once RECEIVE has ended, for the journal
+    said = [" ".join(l) for _, l in r.lines("samples")]
+    r.check(said == [f"left out by the filter: {r.env.get('LAPPED', 0)} times{since}, at most 70 of {ring} behind; by the CPU: 0 times, at most 0 of {ring} behind"], f"of samples left out it says {said}")
+
+
 def hears(name, hear, secs, want, **env):
     # the receiver: what it hands on, frame by frame, of a radio whose AUX1 is low and AUX2 high; want: channels from the fifth on, and how many frames at least
     r = Radio(name, HEAR=hear, **env)
@@ -251,6 +257,7 @@ def hears(name, hear, secs, want, **env):
     odd = sum(not any(all(b is None or abs(a - b) < 9 for a, b in zip(c[4:], aux)) for aux, _ in want) for c in out)
     r.check(odd <= len(want) - 1, f"{odd} frames as none of them")
     r.end()
+    left_out(r)
 
 
 def EIGHT(cases):  # in version 4 those with more than 8 channels are for too_many()
@@ -303,6 +310,7 @@ def answers(name, hear, ratio, secs, least, order="on", models="-1", wanted="non
         r.check(pieces and all(x[slice(*at(x))] == (b"\xea" + says[0][1:])[:at(x)[1] - at(x)[0]] for x in pieces), f"{len(pieces)} pieces: {[p.hex() for p in pieces[:3]]}")
         r.check(len(pieces) < 0.7 * len(b), f"{len(pieces)} of {len(b)} are pieces: it does not say how it hears any more")
     r.end()
+    left_out(r, 1024 if order == "on" else 4096, " since the last answer" if got else "")
 
 
 def models_new_phrase():
@@ -789,6 +797,7 @@ tests += [lambda a=a: hears(*a) for a in EIGHT((
     ("hears 8 channels", "333 8 2.5", 4, [(L8, 700)]), ("hears 12", "333 12 2.5", 4, [(L12, 700)]), ("hears 16", "333 16 2.5", 4, [(L16, 700)]), ("hears 100 Hz", "100 16 5", 7, [(L16, 420)]),
     ("hears 16, then 8", "333 16 1.5, 333 8 2.5", 5.5, [(L16, 350), (L8, 400)]), ("hears 8, then 12", "333 8 1.5, 333 12 2.5", 5.5, [(L8, 350), (L12, 400)]), ("hears 8, then 16", "333 8 1.5, 333 16 2.5", 5.5, [(L8, 350), (L16, 400)]),
     ("hears 500 Hz, then 333 with 16", "500 0 1.5, 333 16 5", 8.5, [(HYBRID, 550), (L16, 500)]), ("hears 333 with 16, then 500 Hz", "333 16 1.5, 500 0 5", 8.5, [(L16, 350), (HYBRID, 800)])))]
+tests += [lambda: hears("samples left out", "500 0 2", 3.5, [(HYBRID, 500)], LAPPED="3")]
 # A real receiver's answers where RECEIVE does not expect them: never sticks, never armed; and the sticks go on
 LOST = lambda l: l[:10] + [None, None]  # (some packets do not come: the quality, channel 15, goes down)
 if V4:
